@@ -4,14 +4,18 @@
     const controller = new AbortController();
     const { signal } = controller;
     let wallpapers = [...initialWallpapers];
+    let serverSettings = {};
     try {
       const response = await fetch(`${baseUrl}/api/wallpapers`, { signal });
       if (response.ok) {
         const latest = await response.json();
         if (Array.isArray(latest.wallpapers)) wallpapers = latest.wallpapers;
+        if (latest.settings && typeof latest.settings === 'object') serverSettings = latest.settings;
       }
     } catch { /* 回退到注入时的初始列表 */ }
-    const saved = JSON.parse(localStorage.getItem('ag-wallpaper-settings') || '{}');
+    let localSaved = {};
+    try { localSaved = JSON.parse(localStorage.getItem('ag-wallpaper-settings') || '{}'); } catch {}
+    const saved = { ...localSaved, ...serverSettings };
     let current = wallpapers.find((item) => item.id === saved.id) || wallpapers.find((item) => item.type === 'video') || wallpapers[0];
     let dim = typeof saved.darkness === 'number' ? Math.min(0.95, Math.max(0, saved.darkness)) : darkness;
     let muted = typeof saved.muted === 'boolean' ? saved.muted : true;
@@ -383,13 +387,28 @@
       } catch { /* 忽略临时网络错误 */ }
     };
     syncSelect();
-    const persist = () => localStorage.setItem('ag-wallpaper-settings', JSON.stringify({
-      id: current?.id,
-      darkness: dim,
-      muted,
-      volume,
-      showProgress,
-    }));
+    let persistTimer;
+    const syncSettingsToServer = (payload) => {
+      fetch(`${baseUrl}/api/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      }).catch(() => {});
+    };
+    const persist = (immediate = false) => {
+      const payload = {
+        id: current?.id,
+        darkness: dim,
+        muted,
+        volume,
+        showProgress,
+      };
+      try { localStorage.setItem('ag-wallpaper-settings', JSON.stringify(payload)); } catch {}
+      clearTimeout(persistTimer);
+      if (immediate) syncSettingsToServer(payload);
+      else persistTimer = setTimeout(() => syncSettingsToServer(payload), 150);
+    };
     const setDarkness = () => {
       shade.style.opacity = String(dim);
       slider.value = String(Math.round(dim * 100));
@@ -524,7 +543,7 @@
       enabledButton.textContent = '暂停壁纸';
       if (!active) applyActiveState(true);
       else render();
-      persist();
+      persist(true);
     }, { signal });
     importButton.addEventListener('click', () => fileInput.click(), { signal });
     openDirButton.addEventListener('click', async () => {
@@ -710,7 +729,7 @@
     }, { signal });
     const api = {
       destroy() {
-        observer.disconnect(); clearTimeout(layoutTimer); cancelAnimationFrame(layoutFrame);
+        observer.disconnect(); clearTimeout(layoutTimer); clearTimeout(persistTimer); cancelAnimationFrame(layoutFrame);
         for (const node of shells) node.classList.remove('ag-wallpaper-shell');
         controller.abort(); releaseMedia(); layer.remove(); host.remove(); style.remove();
         document.documentElement.classList.remove('ag-wallpaper-active');

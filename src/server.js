@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, readFile, rename, stat, unlink } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,18 @@ function openDirectory(directory) {
 }
 
 const defaultCustomDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.local/custom');
+const defaultSettingsFile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.local/settings.json');
+
+function sanitizeSettings(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const next = {};
+  if (typeof raw.id === 'string' && raw.id) next.id = raw.id;
+  if (typeof raw.darkness === 'number' && Number.isFinite(raw.darkness)) next.darkness = Math.min(0.95, Math.max(0, raw.darkness));
+  if (typeof raw.muted === 'boolean') next.muted = raw.muted;
+  if (typeof raw.volume === 'number' && Number.isFinite(raw.volume)) next.volume = Math.min(1, Math.max(0, raw.volume));
+  if (typeof raw.showProgress === 'boolean') next.showProgress = raw.showProgress;
+  return next;
+}
 
 const mimeTypes = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -54,9 +66,19 @@ export function parseRange(header, size, maxChunkSize = defaultRangeChunkSize) {
   return { start, end };
 }
 
-export async function createWallpaperServer(library, { port = 32190, mode = 'preview', connection = {}, customDir = defaultCustomDir, onOpenDir = openDirectory } = {}) {
+export async function createWallpaperServer(library, { port = 32190, mode = 'preview', connection = {}, customDir = defaultCustomDir, settingsFile = defaultSettingsFile, onOpenDir = openDirectory } = {}) {
   const client = await readFile(new URL('./client.js', import.meta.url), 'utf8');
   const preview = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+  let settings = {};
+  try {
+    settings = sanitizeSettings(JSON.parse(await readFile(settingsFile, 'utf8')));
+  } catch { /* 首次运行或配置损坏时回退为空 */ }
+  const saveSettings = async (patch) => {
+    settings = { ...settings, ...sanitizeSettings(patch) };
+    await mkdir(path.dirname(settingsFile), { recursive: true });
+    await writeFile(settingsFile, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+    return settings;
+  };
   const byId = new Map(library.wallpapers.map((wallpaper) => [wallpaper.id, wallpaper]));
   const syncCustomWallpapers = async () => {
     const dirs = [...new Set([customDir, ...(library.customDirs || [])])];
@@ -68,7 +90,7 @@ export async function createWallpaperServer(library, { port = 32190, mode = 'pre
   };
   const server = http.createServer(async (request, response) => {
     response.setHeader('Access-Control-Allow-Origin', '*');
-    response.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PATCH, DELETE, OPTIONS');
+    response.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
     response.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type, X-Filename');
     response.setHeader('Access-Control-Allow-Private-Network', 'true');
     response.setHeader('Cache-Control', 'no-cache');
@@ -79,6 +101,15 @@ export async function createWallpaperServer(library, { port = 32190, mode = 'pre
         response.writeHead(status, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(content) });
         response.end(request.method === 'HEAD' ? undefined : content);
       };
+      if ((request.method === 'PUT' || request.method === 'POST') && url.pathname === '/api/settings') {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        let body;
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw Object.assign(new Error('无效的 JSON 请求'), { status: 400 }); }
+        const saved = await saveSettings(body);
+        send('application/json; charset=utf-8', JSON.stringify(saved));
+        return;
+      }
       if (request.method === 'POST' && url.pathname === '/api/open-dir') {
         await mkdir(customDir, { recursive: true });
         onOpenDir(customDir);
@@ -152,9 +183,13 @@ export async function createWallpaperServer(library, { port = 32190, mode = 'pre
         send('application/json; charset=utf-8', JSON.stringify({ app: 'antigravity-wallpaper', mode, connection }));
         return;
       }
+      if (url.pathname === '/api/settings') {
+        send('application/json; charset=utf-8', JSON.stringify(settings));
+        return;
+      }
       if (url.pathname === '/api/wallpapers') {
         await syncCustomWallpapers();
-        send('application/json; charset=utf-8', JSON.stringify({ wallpapers: publicLibrary(library), counts: library.counts }));
+        send('application/json; charset=utf-8', JSON.stringify({ wallpapers: publicLibrary(library), counts: library.counts, settings }));
         return;
       }
       if (url.pathname === '/') { send('text/html; charset=utf-8', preview); return; }

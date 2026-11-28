@@ -60,9 +60,24 @@ test('扫描、本地文件服务、视频分片、Web 相对资源与路径隔�
   assert.deepEqual(library.counts, { video: 2, web: 1, scene: 2, image: 1 });
   assert.equal(library.warnings.length, 1);
   let openedDir = null;
-  const { server, baseUrl } = await createWallpaperServer(library, { port: 0, customDir, onOpenDir: (dir) => { openedDir = dir; } });
+  const settingsFile = path.join(temp, 'settings.json');
+  const { server, baseUrl } = await createWallpaperServer(library, { port: 0, customDir, settingsFile, onOpenDir: (dir) => { openedDir = dir; } });
   t.after(() => { server.closeAllConnections(); server.close(); });
   assert.deepEqual(await (await fetch(`${baseUrl}/api/status`)).json(), { app: 'antigravity-wallpaper', mode: 'preview', connection: {} });
+  const savedSettingsRes = await fetch(`${baseUrl}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'test-id', darkness: 0.42, muted: false, volume: 0.75, showProgress: false }),
+  });
+  assert.equal(savedSettingsRes.status, 200);
+  assert.deepEqual(await savedSettingsRes.json(), { id: 'test-id', darkness: 0.42, muted: false, volume: 0.75, showProgress: false });
+  assert.deepEqual(await (await fetch(`${baseUrl}/api/settings`)).json(), { id: 'test-id', darkness: 0.42, muted: false, volume: 0.75, showProgress: false });
+  const catalogWithSettings = await (await fetch(`${baseUrl}/api/wallpapers`)).json();
+  assert.equal(catalogWithSettings.settings.id, 'test-id');
+  // 模拟服务重启后从 settings.json 自动恢复上次配置
+  const { server: server2, baseUrl: baseUrl2 } = await createWallpaperServer(library, { port: 0, customDir, settingsFile });
+  t.after(() => { server2.closeAllConnections(); server2.close(); });
+  assert.equal((await (await fetch(`${baseUrl2}/api/settings`)).json()).id, 'test-id');
   const openDirRes = await fetch(`${baseUrl}/api/open-dir`, { method: 'POST' });
   assert.equal(openDirRes.status, 200);
   assert.equal(openedDir, customDir);
