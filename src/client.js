@@ -23,6 +23,7 @@
     let volume = typeof saved.volume === 'number' && Number.isFinite(saved.volume) ? Math.min(1, Math.max(0, saved.volume)) : 0.6;
     let showProgress = typeof saved.showProgress === 'boolean' ? saved.showProgress : true;
     const widgetSettings = Object.fromEntries(['showUsage', 'showMascots', 'adaptiveTint'].map(key => [key, typeof saved[key] === 'boolean' ? saved[key] : true]));
+    widgetSettings.opticalComposer = typeof saved.opticalComposer === 'boolean' ? saved.opticalComposer : true;
     widgetSettings.codeEnhance = typeof saved.codeEnhance === 'boolean' ? saved.codeEnhance : true;
     widgetSettings.composerAura = typeof saved.composerAura === 'boolean' ? saved.composerAura : true;
     widgetSettings.mascotAnchor = ['composer-left', 'composer-right', 'custom'].includes(saved.mascotAnchor) ? saved.mascotAnchor : 'composer-right';
@@ -78,11 +79,64 @@
         transition: box-shadow .35s ease, opacity .35s ease;
         animation: ag-wp-composer-breathe 2.8s ease-in-out infinite alternate;
       }
-      .ag-wp-composer-aura[data-ag-aura-active="true"][data-ag-aura-paused="true"] { animation-play-state: paused; }
+      html.ag-wallpaper-active .ag-wp-composer-aura[data-ag-aura-active="true"][data-ag-aura-paused="true"] { animation-play-state: paused; }
       @keyframes ag-wp-composer-breathe {
         from { box-shadow: 0 0 0 1px rgba(var(--ag-wp-accent-rgb, 59, 130, 246), .16), 0 0 12px rgba(var(--ag-wp-accent-rgb, 59, 130, 246), .08), inset 0 1px rgba(255,255,255,.22); }
         to { box-shadow: 0 0 0 1px rgba(var(--ag-wp-accent-rgb, 59, 130, 246), .3), 0 0 22px rgba(var(--ag-wp-accent-rgb, 59, 130, 246), .18), inset 0 1px rgba(255,255,255,.38); }
       }
+      html.ag-wallpaper-active.ag-wp-optical-composer [data-testid="agent-input-box"],
+      html.ag-wallpaper-active.ag-wp-optical-composer .surface-composer {
+        background: transparent !important; border: 0 !important; outline: none !important; box-shadow: none !important;
+      }
+      html.ag-wallpaper-active.ag-wp-optical-composer .surface-composer-card,
+      html.ag-wallpaper-active.ag-wp-optical-composer [data-ag-composer] {
+        position: relative !important; isolation: isolate; overflow: visible !important;
+        background: linear-gradient(180deg, rgba(24,26,34,.74), rgba(15,17,23,.82)) !important;
+        backdrop-filter: blur(22px) saturate(155%) !important; -webkit-backdrop-filter: blur(22px) saturate(155%) !important;
+        border: 1px solid rgba(255,255,255,.13) !important; border-radius: 18px !important;
+        box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 12px 34px rgba(0,0,0,.42), 0 2px 8px rgba(0,0,0,.24) !important;
+        transition: border-color .32s ease, box-shadow .32s ease;
+      }
+      html.ag-wallpaper-active.ag-wp-optical-composer .surface-composer-card:focus-within,
+      html.ag-wallpaper-active.ag-wp-optical-composer [data-ag-composer]:focus-within {
+        border-color: rgba(var(--ag-wp-accent-rgb, 96, 165, 250), .46) !important;
+        box-shadow: inset 0 1px 0 rgba(var(--ag-wp-accent-rgb, 96, 165, 250), .28), 0 12px 34px rgba(0,0,0,.42), 0 2px 8px rgba(0,0,0,.24) !important;
+      }
+      html.ag-wallpaper-active.ag-wp-optical-composer .surface-composer-card::before {
+        content: ""; position: absolute; inset: 0; z-index: 3; padding: 1px; border-radius: inherit; pointer-events: none;
+        background: radial-gradient(240px circle at var(--ag-px, -9999px) var(--ag-py, -9999px), rgba(var(--ag-wp-accent-rgb, 122, 162, 255), .62), rgba(255,255,255,.18) 38%, transparent 72%);
+        -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); -webkit-mask-composite: xor;
+        mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); mask-composite: exclude;
+      }
+      html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer [data-testid="model-selector-trigger"],
+      html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:first-child button:not([data-testid="permissions-selector-trigger"]):not([data-testid="send-button"]):not([data-testid="input-cancel-button"]) {
+        height: 28px !important; min-height: 28px !important; border-radius: 999px !important;
+        background: rgba(255,255,255,.055) !important; border: 1px solid rgba(255,255,255,.11) !important;
+        box-shadow: inset 0 1px 0 rgba(255,255,255,.08) !important; transition: background .2s ease, transform .28s cubic-bezier(.2,.8,.2,1), border-color .2s ease;
+      }
+      html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer [data-testid="model-selector-trigger"]:hover,
+      html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:first-child button:not([data-testid="permissions-selector-trigger"]):not([data-testid="send-button"]):not([data-testid="input-cancel-button"]):hover { background: rgba(255,255,255,.105) !important; border-color: rgba(255,255,255,.2) !important; }
+      html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:first-child button:active { transform: scale(.95); }
+      html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="permissions-selector-trigger"] {
+        border: 1px solid transparent !important; border-radius: 999px !important; background: transparent !important; transition: background .2s ease, border-color .2s ease;
+      }
+      html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="permissions-selector-trigger"]:hover { background: rgba(186,210,255,.09) !important; border-color: rgba(255,255,255,.1) !important; }
+      html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="send-button"]:not(:disabled) {
+        border: 1px solid rgba(255,255,255,.2) !important; background: linear-gradient(180deg, rgba(255,255,255,.22), rgba(255,255,255,.09)) !important;
+        box-shadow: inset 0 1px 0 rgba(255,255,255,.24), 0 4px 12px rgba(0,0,0,.24) !important; transition: transform .25s cubic-bezier(.2,.8,.2,1), box-shadow .2s ease, filter .2s ease;
+      }
+      html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="send-button"]:not(:disabled):hover { transform: translateY(-1px); filter: brightness(1.12); }
+      html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="send-button"]:not(:disabled):active { transform: scale(.92); }
+      html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="input-cancel-button"] { position: relative; isolation: isolate; }
+      html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="input-cancel-button"]::before {
+        content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 1px solid transparent;
+        background: conic-gradient(from 0deg, transparent 0 68%, rgba(var(--ag-wp-accent-rgb, 96,165,250),.78) 84%, rgba(255,255,255,.36) 91%, transparent 100%) border-box;
+        -webkit-mask: linear-gradient(#fff 0 0) padding-box, linear-gradient(#fff 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
+        animation: ag-wp-orbit-spin 2.6s linear infinite;
+      }
+      @keyframes ag-wp-orbit-spin { to { transform: rotate(360deg); } }
+      html.ag-wallpaper-active.ag-wp-optical-composer.ag-wp-optical-paused .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="input-cancel-button"]::before { animation-play-state: paused; }
+      @media (prefers-reduced-motion: reduce) { html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="input-cancel-button"]::before { animation: none; } }
     `;
     document.head.append(style);
 
@@ -150,6 +204,7 @@
           const target = mutation.target;
           if (target === document.documentElement) {
             if (!target.classList.contains('ag-wallpaper-active')) target.classList.add('ag-wallpaper-active');
+            target.classList.toggle('ag-wp-optical-composer', active && widgetSettings.opticalComposer);
           } else if (shells.has(target) && !target.classList.contains('ag-wallpaper-shell')) {
             target.classList.add('ag-wallpaper-shell');
           } else if (target.nodeType === 1 && !target.classList.contains('ag-wallpaper-shell')) {
@@ -341,6 +396,7 @@
           <label class="checkbox-label"><input id="adaptiveTint" type="checkbox">挂件跟随壁纸色调</label>
           <label class="checkbox-label"><input id="composerAura" type="checkbox">生成边界微光</label>
           <label class="checkbox-label"><input id="codeEnhance" type="checkbox">长代码块折叠与吸顶</label>
+          <label class="checkbox-label"><input id="opticalComposer" type="checkbox">光学磨砂输入框</label>
         </div>
         <p id="status" role="status"></p>
         <div class="row"><button id="enabled" type="button">暂停壁纸</button><button id="remove" type="button">移除背景</button></div>
@@ -507,6 +563,9 @@
       overlaySlider.value = String(Math.round(convOverlay * 100));
       overlayOutput.textContent = `${Math.round(convOverlay * 100)}%`;
     };
+    const setOpticalComposer = () => {
+      document.documentElement.classList.toggle('ag-wp-optical-composer', active && widgetSettings.opticalComposer);
+    };
     const assetUrl = (wallpaper) => `${baseUrl}/wallpapers/${encodeURIComponent(wallpaper.id)}/${wallpaper.file.split('/').map(encodeURIComponent).join('/')}`;
     function releaseMedia() {
       seeking = false;
@@ -518,6 +577,7 @@
     }
     const applyActiveState = (nextActive) => {
       active = nextActive;
+      setOpticalComposer();
       if (active) {
         layer.style.display = '';
         document.documentElement.classList.add('ag-wallpaper-active');
@@ -530,6 +590,7 @@
         layer.style.display = 'none';
         for (const node of shells) node.classList.remove('ag-wallpaper-shell');
         document.documentElement.classList.remove('ag-wallpaper-active');
+        document.documentElement.classList.remove('ag-wp-optical-composer');
         document.documentElement.style.setProperty('--ag-wp-conv-overlay', '0');
         removeButton.textContent = '恢复背景';
         enabledButton.disabled = true;
@@ -759,11 +820,12 @@
       if (showProgress) syncProgressUi();
       persist();
     }, { signal });
-    for (const key of ['showUsage', 'showMascots', 'adaptiveTint', 'composerAura', 'codeEnhance']) {
+    for (const key of ['showUsage', 'showMascots', 'adaptiveTint', 'composerAura', 'codeEnhance', 'opticalComposer']) {
       const input = shadow.querySelector(`#${key}`);
       input.checked = widgetSettings[key];
       input.addEventListener('change', () => {
         widgetSettings[key] = input.checked;
+        if (key === 'opticalComposer') setOpticalComposer();
         widgets?.updateSettings(widgetSettings);
         if (key === 'codeEnhance') { if (input.checked) scanCodeBlocks(); else removeCodeEnhancements(); }
         persist();
@@ -863,6 +925,7 @@
         for (const node of shells) node.classList.remove('ag-wallpaper-shell');
         controller.abort(); releaseMedia(); layer.remove(); host.remove(); style.remove();
         document.documentElement.classList.remove('ag-wallpaper-active');
+        document.documentElement.classList.remove('ag-wp-optical-composer');
         document.documentElement.style.removeProperty('--ag-wp-conv-overlay');
         if (window.__agWallpaper === api) delete window.__agWallpaper;
       },
@@ -885,7 +948,7 @@
     };
     window.__agWallpaper = api;
     removeButton.addEventListener('click', () => applyActiveState(!active), { signal });
-    setDarkness(); setConvOverlay(); render();
+    setDarkness(); setConvOverlay(); setOpticalComposer(); render();
     widgets = window.__agWallpaperWidgets?.({ baseUrl, layer, dock: toggle, getMedia: () => media,
       isPlaying: () => active && enabled && (media?.tagName !== 'VIDEO' || !media.paused), settings: widgetSettings, usageDemo,
       onSettingsChange(next) {

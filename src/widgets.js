@@ -57,6 +57,7 @@
     let config = { mascotAnchor: 'composer-right', ...settings }, demo = usageDemo, data = null, composer = null, disposed = false;
     let pollTimer, tickTimer, tintTimer, layoutTimer, request = null, requestEpoch = 0, busy = false;
     let lastActivity = Date.now(), lastStream = 0, textTps = 0, lastTextAt = 0, textTokens = 0, streamNode = null;
+    let prismCard = null, prismFrame = 0, prismPoint = null;
     let cooldownUntil = 0, nextTint = 0, tint = [59, 130, 246];
     const auraSelector = '.surface-composer, [data-testid="agent-input-box"], [data-ag-composer]';
     let auraComposer = null;
@@ -86,6 +87,43 @@
       else auraComposer.removeAttribute('data-ag-aura-active');
       if (enabled) auraComposer.setAttribute('data-ag-aura-paused', String(document.visibilityState === 'hidden' || !isPlaying()));
       else auraComposer.removeAttribute('data-ag-aura-paused');
+    }
+    function detachPrismTracker() {
+      if (!prismCard) return;
+      prismCard.removeEventListener('pointermove', trackPrismPointer);
+      prismCard.removeEventListener('pointerleave', clearPrismPointer);
+      prismCard.style.removeProperty('--ag-px'); prismCard.style.removeProperty('--ag-py');
+      prismCard = null; prismPoint = null;
+      if (prismFrame) cancelAnimationFrame(prismFrame);
+      prismFrame = 0;
+    }
+    function clearPrismPointer() {
+      prismPoint = null;
+      if (prismFrame) cancelAnimationFrame(prismFrame);
+      prismFrame = 0;
+      prismCard?.style.removeProperty('--ag-px'); prismCard?.style.removeProperty('--ag-py');
+    }
+    function trackPrismPointer(event) {
+      if (!awake() || document.documentElement.classList.contains('ag-wp-optical-composer') === false) return;
+      const rect = prismCard.getBoundingClientRect();
+      prismPoint = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      if (prismFrame) return;
+      prismFrame = requestAnimationFrame(() => {
+        prismFrame = 0;
+        if (!awake() || !prismCard || !prismPoint) return;
+        prismCard.style.setProperty('--ag-px', `${prismPoint.x}px`);
+        prismCard.style.setProperty('--ag-py', `${prismPoint.y}px`);
+      });
+    }
+    function syncPrismTracker() {
+      const enabled = config.opticalComposer !== false && awake();
+      const next = enabled ? composer?.matches?.('.surface-composer-card, [data-ag-composer]') ? composer : composer?.querySelector?.('.surface-composer-card, [data-ag-composer]') : null;
+      if (prismCard === next) return;
+      detachPrismTracker();
+      prismCard = next;
+      if (!prismCard) return;
+      prismCard.addEventListener('pointermove', trackPrismPointer, { passive: true });
+      prismCard.addEventListener('pointerleave', clearPrismPointer, { passive: true });
     }
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -296,6 +334,7 @@
       const container = outer.includes(next) ? next : next?.closest('.surface-composer, [data-testid="agent-input-box"], [data-ag-composer], form, [class*="composer"], [class*="input-box"], [class*="inputBox"]') || next?.parentElement || null;
       if (composer !== container) { if (composer) resize.unobserve(composer); composer = container; if (composer) resize.observe(composer); }
       syncComposerAura();
+      if (awake()) syncPrismTracker(); else detachPrismTracker();
       position();
     }
     const scheduleLayout = () => { if (!layoutTimer && awake()) layoutTimer = setTimeout(findComposer, 180); };
@@ -313,7 +352,8 @@
     }
     const mutation = new MutationObserver(records => {
       syncComposerAura();
-      if (!awake()) return;
+      if (!awake()) { detachPrismTracker(); return; }
+      syncPrismTracker();
       const relevant = records.filter(record => !host.contains(record.target) && !inlineHost.contains(record.target));
       if (!composer?.isConnected || !inlineHost.isConnected || !inlinePlacementIsValid()
         || relevant.some(record => record.type === 'childList' || record.type === 'attributes' && record.attributeName === 'class')) scheduleLayout();
@@ -350,8 +390,10 @@
       clearTimeout(tickTimer); clearTimeout(tintTimer); clearTimeout(pollTimer); clearTimeout(layoutTimer);
       layoutTimer = null;
       mutation.disconnect(); resize.disconnect();
+      document.documentElement.classList.toggle('ag-wp-optical-paused', !awake() || reducedMotion.matches);
       host.toggleAttribute('data-paused', !awake());
       syncComposerAura();
+      if (awake()) syncPrismTracker(); else detachPrismTracker();
       rig.setPaused(!awake() || !config.showMascots);
       if (!awake()) { request?.abort(); return; }
       mutation.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['data-streaming', 'data-is-streaming', 'class'] });
@@ -412,7 +454,7 @@
     reducedMotion.addEventListener('change', syncPower, { signal });
     setAccent(tint); render(); wallpaperChanged();
     return {
-      updateSettings(next) { config = { ...config, ...next }; rig.update(config); render(); position(); syncPower(); },
+      updateSettings(next) { config = { ...config, ...next }; rig.update(config); render(); position(); syncPrismTracker(); syncPower(); },
       resetMascots() { rig.reset(); render(); position(); },
       celebrate() { rig.celebrate(); sampleTint(); },
       wallpaperChanged,
@@ -422,7 +464,7 @@
         disposed = true; requestEpoch++; controller.abort(); request?.abort(); mediaController?.abort();
         auraComposer?.classList.remove('ag-wp-composer-aura'); auraComposer?.removeAttribute('data-ag-aura-active'); auraComposer?.removeAttribute('data-ag-aura-paused'); auraComposer = null;
         for (const timer of [pollTimer, tickTimer, tintTimer, layoutTimer, compactFeedbackTimer]) clearTimeout(timer);
-        mutation.disconnect(); resize.disconnect(); mediaObserver.disconnect(); rig.destroy(); host.remove(); inlineHost.remove(); canvas.width = canvas.height = 0;
+        detachPrismTracker(); document.documentElement.classList.remove('ag-wp-optical-paused'); mutation.disconnect(); resize.disconnect(); mediaObserver.disconnect(); rig.destroy(); host.remove(); inlineHost.remove(); canvas.width = canvas.height = 0;
         ['--ag-wp-accent', '--ag-wp-accent-rgb'].forEach((key, i) => { if (previousAccent[i]) document.documentElement.style.setProperty(key, previousAccent[i]); else document.documentElement.style.removeProperty(key); });
       },
     };

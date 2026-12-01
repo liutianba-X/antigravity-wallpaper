@@ -217,15 +217,15 @@ test('local Connect JSON transport, usage endpoints, degraded mode, settings res
   assert.equal(offline.context.ratio, null); assert.equal(offline.quota.fiveHour.remaining, null);
   assert.equal(offline.tps.generating, false); assert.equal(offline.tps.live, 0);
   assert.equal(typeof offline.refresh.remainingMs, 'number');
-  const defaults = { showUsage: true, showMascots: true, adaptiveTint: true, codeEnhance: true, convOverlay: 0.22, composerAura: true, mascotAnchor: 'composer-right', mascotPosition: null, habitatProp: 'auto' };
+  const defaults = { showUsage: true, showMascots: true, adaptiveTint: true, opticalComposer: true, codeEnhance: true, convOverlay: 0.22, composerAura: true, mascotAnchor: 'composer-right', mascotPosition: null, habitatProp: 'auto' };
   const toggles = { showUsage: false, showMascots: false, adaptiveTint: false };
   assert.deepEqual(await (await fetch(`${baseUrl}/api/settings`)).json(), defaults);
   const save = body => fetch(`${baseUrl}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
-  const positioned = { ...toggles, codeEnhance: false, convOverlay: 0.22, composerAura: true, mascotAnchor: 'custom', mascotPosition: { x: 0.23, y: 0.91 }, habitatProp: 'vinyl' };
+  const positioned = { ...toggles, opticalComposer: false, codeEnhance: false, convOverlay: 0.22, composerAura: true, mascotAnchor: 'custom', mascotPosition: { x: 0.23, y: 0.91 }, habitatProp: 'vinyl' };
   assert.deepEqual(await save(positioned), positioned);
-  assert.deepEqual(await save({ showUsage: 'true', showMascots: null, adaptiveTint: 1, codeEnhance: 'false', convOverlay: 'bad', composerAura: 1, mascotAnchor: 'invalid', mascotPosition: { x: -4, y: 2 }, habitatProp: 'bogus' }), { ...toggles, codeEnhance: false, convOverlay: 0.22, composerAura: true, mascotAnchor: 'custom', mascotPosition: { x: 0, y: 1 }, habitatProp: 'vinyl' });
+  assert.deepEqual(await save({ showUsage: 'true', showMascots: null, adaptiveTint: 1, opticalComposer: 'false', codeEnhance: 'false', convOverlay: 'bad', composerAura: 1, mascotAnchor: 'invalid', mascotPosition: { x: -4, y: 2 }, habitatProp: 'bogus' }), { ...toggles, opticalComposer: false, codeEnhance: false, convOverlay: 0.22, composerAura: true, mascotAnchor: 'custom', mascotPosition: { x: 0, y: 1 }, habitatProp: 'vinyl' });
   for (const habitatProp of ['auto', 'lamp', 'candle', 'starjar', 'coffee', 'cactus', 'books', 'vinyl']) assert.equal((await save({ habitatProp })).habitatProp, habitatProp);
-  const sanitized = { ...toggles, codeEnhance: false, convOverlay: 0.22, composerAura: true, mascotAnchor: 'custom', mascotPosition: { x: 0, y: 1 }, habitatProp: 'vinyl' };
+  const sanitized = { ...toggles, opticalComposer: false, codeEnhance: false, convOverlay: 0.22, composerAura: true, mascotAnchor: 'custom', mascotPosition: { x: 0, y: 1 }, habitatProp: 'vinyl' };
   assert.deepEqual(JSON.parse(await readFile(settingsFile, 'utf8')), sanitized);
   const restored = await createWallpaperServer(library, options);
   t.after(() => { restored.server.closeAllConnections(); restored.server.close(); });
@@ -531,7 +531,7 @@ test('扫描、本地文件服务、视频分片、Web 相对资源与路径隔�
     body: JSON.stringify({ id: 'test-id', darkness: 0.42, convOverlay: 0.9, composerAura: false, muted: false, volume: 0.75, showProgress: false }),
   });
   assert.equal(savedSettingsRes.status, 200);
-  const savedExpected = { id: 'test-id', darkness: 0.42, convOverlay: 0.85, composerAura: false, muted: false, volume: 0.75, showProgress: false, showUsage: true, showMascots: true, adaptiveTint: true, codeEnhance: true, mascotAnchor: 'composer-right', mascotPosition: null, habitatProp: 'auto' };
+  const savedExpected = { id: 'test-id', darkness: 0.42, convOverlay: 0.85, composerAura: false, muted: false, volume: 0.75, showProgress: false, showUsage: true, showMascots: true, adaptiveTint: true, opticalComposer: true, codeEnhance: true, mascotAnchor: 'composer-right', mascotPosition: null, habitatProp: 'auto' };
   assert.deepEqual(await savedSettingsRes.json(), savedExpected);
   assert.deepEqual(await (await fetch(`${baseUrl}/api/settings`)).json(), savedExpected);
   const zeroOverlay = await fetch(`${baseUrl}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ convOverlay: -1, composerAura: true }) });
@@ -631,6 +631,7 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
         add(c) { this._set.add(c); },
         remove(c) { this._set.delete(c); },
         contains(c) { return this._set.has(c); },
+        toggle(c, force) { const enabled = force === undefined ? !this._set.has(c) : force; if (enabled) this._set.add(c); else this._set.delete(c); return enabled; },
       };
       this.hidden = false;
       this.disabled = false;
@@ -689,7 +690,7 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
         ['video-controls', 'div'], ['show-progress', 'input'], ['progress-wrap', 'div'],
         ['progress', 'input'], ['time-current', 'span'], ['time-duration', 'span'],
         ['mute', 'button'], ['volume', 'input'], ['volume-value', 'output'],
-        ['showUsage', 'input'], ['showMascots', 'input'], ['adaptiveTint', 'input'], ['composerAura', 'input'], ['codeEnhance', 'input'], ['mascotAnchor', 'select'], ['mascot-reset', 'button'],
+        ['showUsage', 'input'], ['showMascots', 'input'], ['adaptiveTint', 'input'], ['composerAura', 'input'], ['codeEnhance', 'input'], ['opticalComposer', 'input'], ['mascotAnchor', 'select'], ['mascot-reset', 'button'],
       ]) make(id, tag);
       this._shadowElements = elements;
       return {
@@ -752,6 +753,18 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
 
   const host = document.body.children.find((el) => el.id === 'ag-wallpaper-controls');
   const ui = host._shadowElements;
+  assert.equal(ui.get('#opticalComposer').checked, true);
+  assert.equal(sandbox.__agWallpaper.getState().opticalComposer, true);
+  assert.equal(document.documentElement.classList.contains('ag-wp-optical-composer'), true);
+  assert.ok([...document.head.children].some(style => style.textContent.includes('ag-wp-optical-composer') && style.textContent.includes('radial-gradient(240px circle')));
+  ui.get('#opticalComposer').checked = false;
+  ui.get('#opticalComposer').dispatchEvent(new Event('change'));
+  assert.equal(JSON.parse(storage.get('ag-wallpaper-settings')).opticalComposer, false);
+  assert.equal(sandbox.__agWallpaper.getState().opticalComposer, false);
+  assert.equal(document.documentElement.classList.contains('ag-wp-optical-composer'), false);
+  ui.get('#opticalComposer').checked = true;
+  ui.get('#opticalComposer').dispatchEvent(new Event('change'));
+  assert.equal(document.documentElement.classList.contains('ag-wp-optical-composer'), true);
   const video = createdVideos[0];
   assert.ok(video);
   assert.equal(ui.get('#video-controls').hidden, false);
@@ -837,7 +850,13 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
   ui.get('#wallpapers').dispatchEvent(new Event('change'));
   assert.equal(ui.get('#video-controls').hidden, true);
 
+  ui.get('#remove').click();
+  assert.equal(document.documentElement.classList.contains('ag-wp-optical-composer'), false, 'pausing wallpaper removes optical composer skin');
+  ui.get('#remove').click();
+  assert.equal(document.documentElement.classList.contains('ag-wp-optical-composer'), true, 'resuming wallpaper restores enabled optical composer skin');
+
   sandbox.__agWallpaper.destroy();
+  assert.equal(document.documentElement.classList.contains('ag-wp-optical-composer'), false, 'destroy removes optical composer class');
   assert.equal(fold.removed, true, 'destroy removes code fold controls');
   assert.equal(pre.getAttribute('style'), originalStyle, 'destroy restores original pre styles');
 });
