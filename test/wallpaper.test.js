@@ -383,6 +383,9 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
   pointer(cat, 'pointerup', xOf(clawd), 380);
   assert.equal(cat.dataset.stackedOn, 'clawd');
   assert.equal(yOf(cat), -30);
+  assert.equal(cat.style.zIndex, '20', 'stacked top mascot layers above its grounded partner');
+  assert.equal(clawd.style.zIndex, '10');
+  assert.equal(cat.style.height, '40px', 'mascot hitbox stays close to the visible standing sprite');
   assert.equal(persistedMascots.at(-1).mascotPosition.cat.stackedOn, 'clawd');
   pointer(clawd, 'pointerdown', 500, 480);
   pointer(clawd, 'pointermove', 550, 430);
@@ -399,10 +402,13 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
   pointer(cat, 'pointerdown', 500, 450); pointer(cat, 'pointermove', 2000, 320); pointer(cat, 'pointerup', 2000, 320);
   advance(60); assert.equal(cat.dataset.stackedOn, ''); assert.ok(Math.abs(yOf(cat)) <= 2);
   assert.equal(xOf(clawd), baseX); assert.ok(xOf(cat) <= 776, 'drag is clamped inside composer width');
+  assert.ok(Math.abs(xOf(cat) - xOf(clawd)) >= 40, 'dragging the top mascot away lands it beside its former base');
   widgets.updateSettings({ mascotAnchor: 'composer-left' }); advance(260);
   assert.equal(xOf(clawd), 54); assert.equal(xOf(cat), 114);
   widgets.resetMascots(); advance(220);
   assert.equal(xOf(clawd), 686); assert.equal(xOf(cat), 746); assert.equal(cat.dataset.stackedOn, '');
+  pointer(clawd, 'pointerdown', 500, 480); pointer(clawd, 'pointermove', 560, 480); pointer(clawd, 'pointerup', 560, 480);
+  assert.ok(Math.abs(xOf(clawd) - xOf(cat)) >= 40, 'grounded mascots dropped at nearly the same x are gently separated');
   cat.dispatchEvent(Object.assign(new Event('dblclick'), { detail: 2 }));
   assert.equal(cat.dataset.pose, 'loaf', 'purple cat double-click enters its cozy loaf pose');
   cat.dispatchEvent(Object.assign(new Event('dblclick'), { detail: 2 }));

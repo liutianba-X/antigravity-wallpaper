@@ -18,6 +18,9 @@
     const actors = ids.map((id, i) => {
       const button = document.createElement('button'), canvas = document.createElement('canvas'), shadow = document.createElement('i');
       button.className = 'pet'; button.type = 'button'; button.dataset.actor = id;
+      // Keep the interactive box around the feet/body; the sprite and effects may overflow above it.
+      button.style.height = '40px';
+      canvas.style.position = 'absolute'; canvas.style.bottom = '0';
       button.setAttribute('aria-label', i ? '紫猫：拖动，点击跳跃，放到伙伴头上叠放' : 'Clawd：拖动，点击跳跃，放到伙伴头上叠放');
       button.title = i ? 'Lavender · 拖动 / 摸摸我' : 'Clawd · 拖动 / 摸摸我';
       canvas.width = 72; canvas.height = 78; shadow.className = 'pet-shadow';
@@ -48,6 +51,7 @@
       a.button.style.transform = `rotate(${a.tilt.toFixed(2)}deg)`;
       a.button.dataset.pose = a.pose;
       a.button.dataset.stackedOn = a.stackedOn || '';
+      a.button.style.zIndex = a.drag ? '30' : a.stackedOn ? '20' : '10';
       a.shadow.style.left = `${a.x - 21}px`; a.shadow.style.opacity = a.stackedOn ? '0' : String(clamp(1 + a.y / 180, .12, 1));
     }
     function drawActor(a, i, now) {
@@ -130,6 +134,11 @@
     function paint() { syncRiders(); const now = Date.now(); actors.forEach((a, i) => drawActor(a, i, now)); drawProp(); }
     function moving() { return actors.some(a => !a.drag && !a.stackedOn && (a.y < 0 || a.vy !== 0 || a.target != null) || Date.now() - a.landing < 240); }
     function land(a, surface) { a.y = surface; a.vy = 0; a.landing = Date.now(); }
+    function separateGrounded(a, other) {
+      if (a.y === 0 && other.y === 0 && !a.stackedOn && !other.stackedOn && Math.abs(a.x - other.x) < 40) {
+        a.x = bound(other.x + (a.x <= other.x ? -40 : 40));
+      }
+    }
     function step() {
       frame = null;
       if (paused) return;
@@ -148,7 +157,7 @@
           const surface = other.y - headHeight(other);
           if (a.vy > 0 && !other.drag && !other.stackedOn && Math.abs(a.x - other.x) < 23 && previousY <= surface && a.y >= surface) {
             a.stackedOn = other.id; a.x = other.x; land(a, surface); persist();
-          } else if (a.y >= 0) land(a, 0);
+          } else if (a.y >= 0) { land(a, 0); separateGrounded(a, other); }
         }
       }
       paint();
@@ -189,15 +198,25 @@
         else {
           a.vy = 0; a.x = bound(a.x);
           const other = actors.find(b => b !== a);
-          if (!other.stackedOn && !other.drag && Math.abs(a.x - other.x) < 23 && a.y <= other.y - headHeight(other)) {
+          if (!other.stackedOn && !other.drag && Math.abs(a.x - other.x) < 20 && a.y <= other.y - 16) {
             a.stackedOn = other.id; a.x = other.x; land(a, other.y - headHeight(other));
-          } else if (a.y === 0) land(a, 0);
+          } else {
+            a.stackedOn = null;
+            land(a, 0); separateGrounded(a, other);
+          }
           persist(); animate();
         }
       };
       a.button.addEventListener('pointerup', event => finish(event), { signal });
       a.button.addEventListener('pointercancel', event => finish(event, true), { signal });
       a.button.addEventListener('lostpointercapture', event => finish(event, true), { signal });
+      a.button.addEventListener('contextmenu', event => {
+        event.preventDefault();
+        if (!a.stackedOn) return;
+        const base = byId(a.stackedOn);
+        a.stackedOn = null; a.x = bound(base.x + (a.x <= base.x ? -40 : 40)); a.target = null;
+        land(a, 0); persist(); animate();
+      }, { signal });
       a.button.addEventListener('click', event => {
         if (a.suppressClick && event.detail !== 0) { a.suppressClick = false; return; }
         a.suppressClick = false; if (paused) return;
