@@ -1,5 +1,5 @@
 (() => {
-  window.__agWallpaperInstall = async function ({ baseUrl, wallpapers: initialWallpapers, darkness = 0.55 }) {
+  window.__agWallpaperInstall = async function ({ baseUrl, wallpapers: initialWallpapers, darkness = 0.55, usageDemo = false }) {
     window.__agWallpaper?.destroy();
     const controller = new AbortController();
     const { signal } = controller;
@@ -18,9 +18,18 @@
     const saved = { ...localSaved, ...serverSettings };
     let current = wallpapers.find((item) => item.id === saved.id) || wallpapers.find((item) => item.type === 'video') || wallpapers[0];
     let dim = typeof saved.darkness === 'number' ? Math.min(0.95, Math.max(0, saved.darkness)) : darkness;
+    let convOverlay = typeof saved.convOverlay === 'number' && Number.isFinite(saved.convOverlay) ? Math.min(0.85, Math.max(0, saved.convOverlay)) : 0.22;
     let muted = typeof saved.muted === 'boolean' ? saved.muted : true;
     let volume = typeof saved.volume === 'number' && Number.isFinite(saved.volume) ? Math.min(1, Math.max(0, saved.volume)) : 0.6;
     let showProgress = typeof saved.showProgress === 'boolean' ? saved.showProgress : true;
+    const widgetSettings = Object.fromEntries(['showUsage', 'showMascots', 'adaptiveTint'].map(key => [key, typeof saved[key] === 'boolean' ? saved[key] : true]));
+    widgetSettings.codeEnhance = typeof saved.codeEnhance === 'boolean' ? saved.codeEnhance : true;
+    widgetSettings.composerAura = typeof saved.composerAura === 'boolean' ? saved.composerAura : true;
+    widgetSettings.mascotAnchor = ['composer-left', 'composer-right', 'custom'].includes(saved.mascotAnchor) ? saved.mascotAnchor : 'composer-right';
+    widgetSettings.habitatProp = ['auto', 'lamp', 'candle', 'starjar', 'coffee', 'cactus', 'books', 'vinyl'].includes(saved.habitatProp) ? saved.habitatProp : 'auto';
+    // The rig migrates legacy viewport x/y to independent ledge ratios.
+    widgetSettings.mascotPosition = saved.mascotPosition || null;
+    let widgets;
     let media;
     let enabled = true;
     let active = true;
@@ -57,6 +66,23 @@
         --vscode-panel-background: transparent !important;
         --vscode-terminal-background: transparent !important;
       }
+      html.ag-wallpaper-active [data-testid="conversation-view"],
+      html.ag-wallpaper-active [data-cascade-id] {
+        background-color: rgba(12, 14, 20, var(--ag-wp-conv-overlay, 0.22));
+      }
+      .ag-wp-composer-aura[data-ag-aura-active="true"] {
+        position: relative;
+        box-shadow: 0 0 0 1px rgba(var(--ag-wp-accent-rgb, 59, 130, 246), .22),
+          0 0 18px rgba(var(--ag-wp-accent-rgb, 59, 130, 246), .14),
+          inset 0 1px rgba(255,255,255,.32) !important;
+        transition: box-shadow .35s ease, opacity .35s ease;
+        animation: ag-wp-composer-breathe 2.8s ease-in-out infinite alternate;
+      }
+      .ag-wp-composer-aura[data-ag-aura-active="true"][data-ag-aura-paused="true"] { animation-play-state: paused; }
+      @keyframes ag-wp-composer-breathe {
+        from { box-shadow: 0 0 0 1px rgba(var(--ag-wp-accent-rgb, 59, 130, 246), .16), 0 0 12px rgba(var(--ag-wp-accent-rgb, 59, 130, 246), .08), inset 0 1px rgba(255,255,255,.22); }
+        to { box-shadow: 0 0 0 1px rgba(var(--ag-wp-accent-rgb, 59, 130, 246), .3), 0 0 22px rgba(var(--ag-wp-accent-rgb, 59, 130, 246), .18), inset 0 1px rgba(255,255,255,.38); }
+      }
     `;
     document.head.append(style);
 
@@ -81,6 +107,7 @@
       if (!active) return;
       if (!document.documentElement.classList.contains('ag-wallpaper-active')) {
         document.documentElement.classList.add('ag-wallpaper-active');
+        setConvOverlay();
       }
       const root = document.querySelector('#root, #app');
       if (!root) return;
@@ -133,11 +160,51 @@
         }
       }
       observer.takeRecords();
-      if (needsScan) scheduleShellScan();
+      if (needsScan) { scheduleShellScan(); scheduleCodeScan(); }
     });
     makeShellsTransparent();
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+    const enhancedBlocks = new Map();
+    const removeCodeEnhancements = () => {
+      for (const [pre, state] of enhancedBlocks) {
+        state.control.remove();
+        if (state.style == null) pre.removeAttribute('style'); else pre.setAttribute('style', state.style);
+      }
+      enhancedBlocks.clear();
+    };
+    const scanCodeBlocks = () => {
+      if (!widgetSettings.codeEnhance) { removeCodeEnhancements(); return; }
+      const conversation = document.querySelector('[data-testid="conversation-view"], [data-testid="conversation"], main');
+      if (!conversation) return;
+      for (const [pre, state] of enhancedBlocks) {
+        if (!pre.isConnected || !conversation.contains(pre)) { state.control.remove(); enhancedBlocks.delete(pre); }
+      }
+      for (const pre of conversation.querySelectorAll('pre')) {
+        if (pre.closest('[data-is-streaming="true"], [data-streaming="true"], [data-ag-streaming], .is-streaming, #ag-wallpaper-controls, #ag-wallpaper-widgets')) continue;
+        const lines = (pre.innerText || pre.textContent || '').split('\n').length;
+        if (lines < 28 || enhancedBlocks.has(pre)) continue;
+        const control = document.createElement('button');
+        control.type = 'button'; control.setAttribute('data-ag-wp-code-fold', '1'); control.setAttribute('aria-expanded', 'true');
+        control.textContent = `折叠 · ${lines} 行`;
+        control.style.cssText = 'position:sticky;top:4px;z-index:2;display:block;margin:0 8px 4px auto;padding:3px 9px;border:1px solid rgba(255,255,255,.16);border-radius:999px;background:rgba(30,32,38,.72);backdrop-filter:blur(12px);color:inherit;font:11px/1.4 system-ui,sans-serif;cursor:pointer;';
+        const state = { control, style: pre.getAttribute('style'), collapsed: false, lines };
+        control.addEventListener('click', () => {
+          state.collapsed = !state.collapsed;
+          control.setAttribute('aria-expanded', String(!state.collapsed));
+          control.textContent = `${state.collapsed ? '展开' : '折叠'} · ${lines} 行`;
+          pre.style.maxHeight = state.collapsed ? '168px' : '';
+          pre.style.overflow = state.collapsed ? 'hidden' : '';
+          pre.style.maskImage = state.collapsed ? 'linear-gradient(to bottom, black 78%, transparent)' : '';
+          pre.style.webkitMaskImage = state.collapsed ? 'linear-gradient(to bottom, black 78%, transparent)' : '';
+        }, { signal });
+        pre.parentNode.insertBefore(control, pre);
+        enhancedBlocks.set(pre, state);
+      }
+    };
+    const scheduleCodeScan = () => { if (widgetSettings.codeEnhance) scanCodeBlocks(); };
+    observer.takeRecords();
+    scanCodeBlocks();
     addEventListener('resize', scheduleShellScan, { signal });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
@@ -183,6 +250,7 @@
         #toggle:active { transform:scale(.96); }
         #panel {
           width:320px; padding:18px; margin-bottom:10px;
+          max-height:calc(100vh - 110px);overflow:auto;
           border:1px solid rgba(255,255,255,.12); border-radius:14px;
           background:rgba(20,20,24,.78);
           backdrop-filter:blur(20px) saturate(150%); -webkit-backdrop-filter:blur(20px) saturate(150%);
@@ -208,6 +276,10 @@
         .section-title { font-size:12px; font-weight:600; color:rgba(255,255,255,.82); }
         .checkbox-label { display:inline-flex; align-items:center; gap:6px; margin:0; font-size:12px; color:rgba(255,255,255,.72); cursor:pointer; user-select:none; }
         .checkbox-label input { margin:0; accent-color:#e4e4e7; cursor:pointer; }
+        #widget-settings{margin-top:14px;padding-top:12px;border-top:1px solid #ffffff1a;display:grid;gap:9px}
+        #widget-settings .checkbox-label{display:flex}
+        .position-row{display:flex;align-items:center;gap:8px}.position-row select{flex:1;min-width:0;padding:5px 8px;font-size:12px}.position-row button{padding:5px 9px;font-size:12px}
+        #widget-settings label[for="mascotAnchor"]{margin:2px 0 0;font-size:12px;color:#ffffffb8}
         #progress-wrap { margin-bottom:10px; }
         .progress-meta { font-size:11px; color:rgba(255,255,255,.62); font-variant-numeric:tabular-nums; margin-bottom:4px; }
         #progress:disabled { opacity:.4; cursor:not-allowed; }
@@ -237,6 +309,8 @@
         <input id="file-input" type="file" hidden multiple accept=".mp4,.webm,.m4v,.mov,.jpg,.jpeg,.png,.webp,.gif,.bmp">
         <label for="darkness" class="row"><span>暗色遮罩</span><output id="value"></output></label>
         <input id="darkness" type="range" min="0" max="95" step="1">
+        <label for="conv-overlay" class="row"><span>对话区底衬</span><output id="conv-overlay-value"></output></label>
+        <input id="conv-overlay" type="range" min="0" max="85" step="1">
         <div id="video-controls" hidden>
           <div class="row video-header">
             <span class="section-title">视频控制</span>
@@ -258,6 +332,16 @@
             <output id="volume-value">60%</output>
           </div>
         </div>
+        <div id="widget-settings">
+          <span class="section-title">桌面挂件</span>
+          <label class="checkbox-label"><input id="showUsage" type="checkbox">显示用量与 TPS</label>
+          <label class="checkbox-label"><input id="showMascots" type="checkbox">显示像素小桌宠</label>
+          <label for="mascotAnchor">桌宠位置</label>
+          <div class="position-row"><select id="mascotAnchor"><option value="composer-right">输入框右</option><option value="composer-left">输入框左</option><option value="custom">自由排布</option></select><button id="mascot-reset" type="button">重置</button></div>
+          <label class="checkbox-label"><input id="adaptiveTint" type="checkbox">挂件跟随壁纸色调</label>
+          <label class="checkbox-label"><input id="composerAura" type="checkbox">生成边界微光</label>
+          <label class="checkbox-label"><input id="codeEnhance" type="checkbox">长代码块折叠与吸顶</label>
+        </div>
         <p id="status" role="status"></p>
         <div class="row"><button id="enabled" type="button">暂停壁纸</button><button id="remove" type="button">移除背景</button></div>
       </section>
@@ -272,6 +356,8 @@
     document.body.append(host);
     const select = shadow.querySelector('#wallpapers');
     const slider = shadow.querySelector('#darkness');
+    const overlaySlider = shadow.querySelector('#conv-overlay');
+    const overlayOutput = shadow.querySelector('#conv-overlay-value');
     const output = shadow.querySelector('#value');
     const status = shadow.querySelector('#status');
     const panel = shadow.querySelector('#panel');
@@ -400,9 +486,11 @@
       const payload = {
         id: current?.id,
         darkness: dim,
+        convOverlay,
         muted,
         volume,
         showProgress,
+        ...widgetSettings,
       };
       try { localStorage.setItem('ag-wallpaper-settings', JSON.stringify(payload)); } catch {}
       clearTimeout(persistTimer);
@@ -413,6 +501,11 @@
       shade.style.opacity = String(dim);
       slider.value = String(Math.round(dim * 100));
       output.textContent = `${Math.round(dim * 100)}%`;
+    };
+    const setConvOverlay = () => {
+      document.documentElement.style.setProperty('--ag-wp-conv-overlay', String(convOverlay));
+      overlaySlider.value = String(Math.round(convOverlay * 100));
+      overlayOutput.textContent = `${Math.round(convOverlay * 100)}%`;
     };
     const assetUrl = (wallpaper) => `${baseUrl}/wallpapers/${encodeURIComponent(wallpaper.id)}/${wallpaper.file.split('/').map(encodeURIComponent).join('/')}`;
     function releaseMedia() {
@@ -437,11 +530,13 @@
         layer.style.display = 'none';
         for (const node of shells) node.classList.remove('ag-wallpaper-shell');
         document.documentElement.classList.remove('ag-wallpaper-active');
+        document.documentElement.style.setProperty('--ag-wp-conv-overlay', '0');
         removeButton.textContent = '恢复背景';
         enabledButton.disabled = true;
         syncVideoControlsVisibility();
         status.textContent = '已移除背景（点「恢复背景」或切换壁纸即可恢复）';
       }
+      widgets?.wallpaperChanged();
     };
     function render() {
       releaseMedia();
@@ -458,6 +553,7 @@
           : `网页壁纸 · ${item.title}`;
       const tag = item.type === 'video' ? 'video' : item.type === 'image' ? 'img' : 'iframe';
       media = document.createElement(tag);
+      if (tag === 'video' || tag === 'img') media.crossOrigin = 'anonymous';
       media.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border:0;pointer-events:none;';
       if (item.type === 'video') {
         const video = media;
@@ -522,6 +618,7 @@
       }
       layer.prepend(media);
       syncVideoControlsVisibility();
+      widgets?.wallpaperChanged();
     }
     const setPanelOpen = (open) => {
       panel.hidden = !open;
@@ -538,11 +635,13 @@
     addEventListener('focus', () => { void refreshWallpapers(); }, { signal });
     select.addEventListener('change', () => {
       closeRename();
+      const previousId = current?.id;
       current = wallpapers.find((item) => item.id === select.value);
       enabled = true;
       enabledButton.textContent = '暂停壁纸';
       if (!active) applyActiveState(true);
       else render();
+      if (current?.id !== previousId) widgets?.celebrate?.();
       persist(true);
     }, { signal });
     importButton.addEventListener('click', () => fileInput.click(), { signal });
@@ -616,12 +715,14 @@
           imported = data.wallpaper;
         }
         if (imported) {
+          const previousId = current?.id;
           current = wallpapers.find((item) => item.id === imported.id) || imported;
           enabled = true;
           enabledButton.textContent = '暂停壁纸';
           syncSelect();
           if (!active) applyActiveState(true);
           else render();
+          if (current?.id !== previousId) widgets?.celebrate?.();
           persist();
         }
       } catch (error) {
@@ -651,11 +752,36 @@
       }
     }, { signal });
     slider.addEventListener('input', () => { dim = Number(slider.value) / 100; setDarkness(); persist(); }, { signal });
+    overlaySlider.addEventListener('input', () => { convOverlay = Math.min(0.85, Math.max(0, Number(overlaySlider.value) / 100)); setConvOverlay(); persist(); }, { signal });
     showProgressInput.addEventListener('change', () => {
       showProgress = showProgressInput.checked;
       progressWrap.hidden = !showProgress;
       if (showProgress) syncProgressUi();
       persist();
+    }, { signal });
+    for (const key of ['showUsage', 'showMascots', 'adaptiveTint', 'composerAura', 'codeEnhance']) {
+      const input = shadow.querySelector(`#${key}`);
+      input.checked = widgetSettings[key];
+      input.addEventListener('change', () => {
+        widgetSettings[key] = input.checked;
+        widgets?.updateSettings(widgetSettings);
+        if (key === 'codeEnhance') { if (input.checked) scanCodeBlocks(); else removeCodeEnhancements(); }
+        persist();
+      }, { signal });
+    }
+    const anchorSelect = shadow.querySelector('#mascotAnchor');
+    anchorSelect.value = widgetSettings.mascotAnchor;
+    anchorSelect.addEventListener('change', () => {
+      widgetSettings.mascotAnchor = anchorSelect.value;
+      widgets?.updateSettings(widgetSettings);
+      persist(true);
+    }, { signal });
+    shadow.querySelector('#mascot-reset').addEventListener('click', () => {
+      widgetSettings.mascotAnchor = 'composer-right';
+      widgetSettings.mascotPosition = null;
+      anchorSelect.value = widgetSettings.mascotAnchor;
+      widgets?.resetMascots();
+      persist(true);
     }, { signal });
     const seekTo = (value) => {
       if (media?.tagName !== 'VIDEO' || !Number.isFinite(media.duration) || media.duration <= 0) return;
@@ -722,36 +848,51 @@
           media.pause();
         }
         status.textContent = videoStatusText(current);
+        widgets?.syncPower();
         return;
       }
       render();
+      widgets?.syncPower();
       if (!enabled) status.textContent = '壁纸已暂停';
     }, { signal });
     const api = {
       destroy() {
+        removeCodeEnhancements();
+        widgets?.destroy();
         observer.disconnect(); clearTimeout(layoutTimer); clearTimeout(persistTimer); cancelAnimationFrame(layoutFrame);
         for (const node of shells) node.classList.remove('ag-wallpaper-shell');
         controller.abort(); releaseMedia(); layer.remove(); host.remove(); style.remove();
         document.documentElement.classList.remove('ag-wallpaper-active');
+        document.documentElement.style.removeProperty('--ag-wp-conv-overlay');
         if (window.__agWallpaper === api) delete window.__agWallpaper;
       },
       getState() {
         return {
           id: current?.id,
           darkness: dim,
+          convOverlay,
           enabled,
           type: current?.type,
           muted,
           volume,
           showProgress,
+          ...widgetSettings,
           currentTime: media?.tagName === 'VIDEO' ? media.currentTime : null,
           duration: media?.tagName === 'VIDEO' && Number.isFinite(media.duration) ? media.duration : null,
         };
       },
+      setUsageDemo(value) { widgets?.setDemo(value); },
     };
     window.__agWallpaper = api;
     removeButton.addEventListener('click', () => applyActiveState(!active), { signal });
-    setDarkness(); render();
+    setDarkness(); setConvOverlay(); render();
+    widgets = window.__agWallpaperWidgets?.({ baseUrl, layer, dock: toggle, getMedia: () => media,
+      isPlaying: () => active && enabled && (media?.tagName !== 'VIDEO' || !media.paused), settings: widgetSettings, usageDemo,
+      onSettingsChange(next) {
+        Object.assign(widgetSettings, next);
+        anchorSelect.value = widgetSettings.mascotAnchor;
+        persist(true);
+      } });
     if (!current) status.textContent = '没有找到 Video / Web 壁纸，请先订阅并下载对应类型。';
     return { count: wallpapers.length, selected: current?.title };
   };

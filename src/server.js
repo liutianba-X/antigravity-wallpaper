@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
 import { allocateCustomPath, makeCustomWallpaper, publicLibrary, resolveAsset, sanitizeCustomTitle, scanCustomDirs } from './library.js';
+import { usageService } from './usage.js';
 
 function openDirectory(directory) {
   const target = path.resolve(directory);
@@ -38,6 +39,28 @@ function sanitizeSettings(raw) {
   if (typeof raw.muted === 'boolean') next.muted = raw.muted;
   if (typeof raw.volume === 'number' && Number.isFinite(raw.volume)) next.volume = Math.min(1, Math.max(0, raw.volume));
   if (typeof raw.showProgress === 'boolean') next.showProgress = raw.showProgress;
+  if (typeof raw.convOverlay === 'number' && Number.isFinite(raw.convOverlay)) next.convOverlay = Math.min(0.85, Math.max(0, raw.convOverlay));
+  if (typeof raw.composerAura === 'boolean') next.composerAura = raw.composerAura;
+  for (const key of ['showUsage', 'showMascots', 'adaptiveTint']) {
+    if (typeof raw[key] === 'boolean') next[key] = raw[key];
+  }
+  if (typeof raw.codeEnhance === 'boolean') next.codeEnhance = raw.codeEnhance;
+  if (['auto', 'lamp', 'candle', 'starjar', 'coffee', 'cactus', 'books', 'vinyl'].includes(raw.habitatProp)) next.habitatProp = raw.habitatProp;
+  if (['composer-left', 'composer-right', 'custom'].includes(raw.mascotAnchor)) next.mascotAnchor = raw.mascotAnchor;
+  const position = raw.mascotPosition;
+  const actors = ['clawd', 'cat'];
+  if (position && actors.every(id => Number.isFinite(position[id]?.x))) {
+    next.mascotPosition = Object.fromEntries(actors.map((id, i) => [id, {
+      x: Math.min(1, Math.max(0, position[id].x)),
+      stackedOn: position[id].stackedOn === actors[1 - i] ? actors[1 - i] : null,
+    }]));
+    // Two actors can form one stack, never a cycle.
+    if (actors.every(id => next.mascotPosition[id].stackedOn)) {
+      for (const id of actors) next.mascotPosition[id].stackedOn = null;
+    }
+  } else if (position && ['x', 'y'].every(key => Number.isFinite(position[key]))) {
+    next.mascotPosition = Object.fromEntries(['x', 'y'].map(key => [key, Math.min(1, Math.max(0, position[key]))]));
+  } else if (position === null) next.mascotPosition = null;
   return next;
 }
 
@@ -66,12 +89,12 @@ export function parseRange(header, size, maxChunkSize = defaultRangeChunkSize) {
   return { start, end };
 }
 
-export async function createWallpaperServer(library, { port = 32190, mode = 'preview', connection = {}, customDir = defaultCustomDir, settingsFile = defaultSettingsFile, onOpenDir = openDirectory } = {}) {
-  const client = await readFile(new URL('./client.js', import.meta.url), 'utf8');
+export async function createWallpaperServer(library, { port = 32190, mode = 'preview', connection = {}, customDir = defaultCustomDir, settingsFile = defaultSettingsFile, onOpenDir = openDirectory, usage = usageService } = {}) {
+  const client = (await Promise.all(['./mascots.js', './renderer-usage.js', './widgets.js', './client.js'].map(file => readFile(new URL(file, import.meta.url), 'utf8')))).join('\n;\n');
   const preview = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
-  let settings = {};
+  let settings = { showUsage: true, showMascots: true, adaptiveTint: true, codeEnhance: true, convOverlay: 0.22, composerAura: true, mascotAnchor: 'composer-right', mascotPosition: null, habitatProp: 'auto' };
   try {
-    settings = sanitizeSettings(JSON.parse(await readFile(settingsFile, 'utf8')));
+    settings = { ...settings, ...sanitizeSettings(JSON.parse(await readFile(settingsFile, 'utf8'))) };
   } catch { /* 首次运行或配置损坏时回退为空 */ }
   const saveSettings = async (patch) => {
     settings = { ...settings, ...sanitizeSettings(patch) };
@@ -181,6 +204,11 @@ export async function createWallpaperServer(library, { port = 32190, mode = 'pre
       if (!['GET', 'HEAD'].includes(request.method)) { response.writeHead(405).end(); return; }
       if (url.pathname === '/api/status') {
         send('application/json; charset=utf-8', JSON.stringify({ app: 'antigravity-wallpaper', mode, connection }));
+        return;
+      }
+      if (url.pathname === '/api/usage') {
+        const metrics = await usage.getUsage({ force: url.searchParams.get('force') === '1', demo: url.searchParams.get('demo') === '1' });
+        send('application/json; charset=utf-8', JSON.stringify(metrics));
         return;
       }
       if (url.pathname === '/api/settings') {

@@ -8,6 +8,440 @@ import http from 'node:http';
 import { discoverWorkshopRoots, libraryPaths, scanLibrary } from '../src/library.js';
 import { createWallpaperServer, parseRange } from '../src/server.js';
 import { isWorkbench, injectionSource, watchWorkbenches } from '../src/cdp.js';
+import { QuotaForceRefreshGuard, createUsageService, discoverAntigravity, callAntigravity, normalizeQuota } from '../src/usage.js';
+
+test('QuotaForceRefreshGuard reserves a global 60s cooldown, including failed attempts', () => {
+  let now = 0;
+  const guard = new QuotaForceRefreshGuard({ now: () => now, cooldownMs: 1 });
+  assert.equal(guard.cooldownMs, 60_000);
+  assert.equal(guard.prepare({ forceRefresh: true }).body.forceRefresh, true);
+  const downgraded = guard.prepare({ forceRefresh: true });
+  assert.equal(downgraded.body.forceRefresh, false);
+  assert.equal(downgraded.downgraded, true);
+  assert.equal(downgraded.remainingMs, 60_000);
+  const cached = { groups: [] };
+  guard.recordSuccess(cached);
+  now = 59_999;
+  assert.equal(guard.prepare({ forceRefresh: true }).result, cached);
+  assert.equal(guard.prepare({ forceRefresh: true }).action, 'cached');
+  assert.equal(guard.prepare({}).body.forceRefresh, false);
+  now = 60_000;
+  assert.equal(guard.prepare({ forceRefresh: true }).body.forceRefresh, true);
+  assert.equal(guard.remainingMs, 60_000);
+});
+
+test('Windows discovery associates local listeners with Antigravity CSRF command lines', async () => {
+  const endpoints = await discoverAntigravity({ platform: 'win32', run: async command => ({ stdout: command === 'powershell.exe'
+    ? JSON.stringify([{ ProcessId: 42, CommandLine: 'language_server_windows_x64.exe --csrf_token="local-secret" --hub-port=54321' }, { ProcessId: 43, CommandLine: 'agy.exe --hub' }])
+    : '  TCP    127.0.0.1:54322    0.0.0.0:0    LISTENING    42\n  TCP    127.0.0.1:55555    0.0.0.0:0    LISTENING    99\n' }) });
+  assert.deepEqual(endpoints, [{ port: 54321, csrf: 'local-secret' }, { port: 54322, csrf: 'local-secret' }]);
+  assert.deepEqual(await discoverAntigravity({ platform: 'unsupported' }), []);
+});
+
+test('quota normalization keeps model families paired and missing values unknown', () => {
+  const quota = normalizeQuota({ response: { groups: [
+    { displayName: 'Partial', buckets: [{ window: '5h', remainingFraction: null }] },
+    { displayName: 'Complete', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.72, resetTime: '2026-12-01T00:00:00Z' }, { window: 'QUOTA_WINDOW_WEEKLY', remaining: { remainingFraction: '0.81' } }] },
+  ] } });
+  assert.equal(quota.fiveHour.remaining, 0.72);
+  assert.equal(quota.weekly.remaining, 0.81);
+  assert.equal(quota.groups[0].fiveHour.available, false);
+  assert.equal(quota.groups[0].fiveHour.remaining, null);
+});
+
+test('usage RPC metadata pagination, latest conversation, delta TPS, idle speed and guarded force', async () => {
+  let now = 1_000_000, output = 100, requestId = 'r1';
+  const calls = [];
+  const guard = new QuotaForceRefreshGuard({ now: () => now });
+  const service = createUsageService({ now: () => now, guard, discover: async () => [{ port: 1, csrf: 'secret' }], rpc: async (_, method, body) => {
+    calls.push({ method, body });
+    if (method === 'GetUserStatus') return {};
+    if (method === 'RetrieveUserQuotaSummary') return { buckets: [{ window: '5h', remainingFraction: 0.72 }, { window: 'weekly', remainingFraction: 0.81 }] };
+    if (method === 'GetAllCascadeTrajectories') return { trajectorySummaries: { old: { lastModifiedTime: { seconds: '1' } }, latest: { lastModifiedTime: { seconds: '2' } } } };
+    assert.equal(method, 'GetCascadeTrajectoryGeneratorMetadata');
+    assert.equal(body.cascadeId, 'latest');
+    assert.equal(body.includeMessages, false);
+    if (body.generatorMetadataOffset === 0) return { numTotalGeneratorMetadata: 3, generatorMetadata: [
+      { chatModel: { usage: { inputTokens: '1000', cacheReadTokens: '4000', cacheWriteTokens: '500', outputTokens: '50' }, streamingDuration: '1s' } },
+      { chatModel: { usage: { responseId: 'micro-tool', outputTokens: '600' }, streamingDuration: '0.15s' } },
+    ] };
+    assert.equal(body.generatorMetadataOffset, 2);
+    return { numTotalGeneratorMetadata: 3, contextWindowUsage: { estimatedTokensUsed: '194560' }, generatorMetadata: [{ chatModel: { usage: { responseId: requestId, inputTokens: '500', cacheReadTokens: '2000', outputTokens: String(output) }, streamingDuration: { seconds: '2' } } }] };
+  } });
+  const first = await service.getUsage({ force: true });
+  assert.equal(first.available, true);
+  assert.equal(first.refresh.throttled, false);
+  assert.equal(first.refresh.remainingMs, 60_000);
+  assert.equal(first.context.ratio, 0.38);
+  assert.equal(first.context.inputTokens, 8000);
+  assert.equal(first.context.outputTokens, 750);
+  assert.equal(first.context.cachedTokens, 6000);
+  assert.equal(first.context.cacheHitRate, 0.75);
+  assert.equal(first.tps.live, 0);
+  assert.equal(first.tps.average, 50, 'short tool-call frame is excluded from average TPS');
+  now += 2000; output += 125;
+  const live = await service.getUsage({ force: true });
+  assert.equal(live.refresh.throttled, true);
+  assert.equal(live.tps.live, 62.5);
+  assert.equal(live.tps.generating, true);
+  assert.equal(calls.filter(c => c.method === 'RetrieveUserQuotaSummary').length, 1);
+  now += 2000;
+  const idle = await service.getUsage();
+  assert.equal(idle.tps.live, 0);
+  assert.equal(idle.tps.recent, 112.5);
+  now += 2000; requestId = 'r2'; output = 9999;
+  assert.equal((await service.getUsage()).tps.live, 0, 'new request must not count historical output as a burst');
+  now += 54_000;
+  await service.getUsage({ force: true });
+  assert.equal(calls.filter(c => c.method === 'RetrieveUserQuotaSummary' && c.body.forceRefresh).length, 2);
+});
+
+test('renderer usage fallback normalizes read-only RPC data and enforces its 60s force cooldown', async () => {
+  const uuid = '123e4567-e89b-12d3-a456-426614174000';
+  let now = 100_000;
+  const calls = [];
+  const sandbox = { window: null, Date, document: { querySelector: () => null }, location: { pathname: `/c/${uuid}` } };
+  sandbox.window = sandbox;
+  sandbox.__agPrismRendererRpc = async ({ method, ...params }) => {
+    calls.push({ method, params });
+    if (method === 'RetrieveUserQuotaSummary') return { ok: true, data: { response: { groups: [{ displayName: 'Gemini', buckets: [
+      { window: '5h', remainingFraction: .7, resetTime: { seconds: 200 } }, { window: 'weekly', remainingFraction: .8 },
+    ] }] } } };
+    if (method === 'GetAllCascadeTrajectories') return { ok: true, data: { trajectorySummaries: {
+      [uuid]: { lastModifiedTime: { seconds: 99 }, contextWindowUsage: { estimatedTokensUsed: 128000, maxContextTokens: 256000 } },
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa': { lastModifiedTime: { seconds: 100 } },
+    } } };
+    if (method === 'GetCascadeTrajectory') return { ok: true, data: { contextWindowUsage: { estimatedTokensUsed: 128000, maxContextTokens: 256000 }, trajectory: { generatorMetadata: [
+      { chatModel: { modelDisplayName: 'Gemini 3', streamingDuration: '2s', usage: { responseId: 'r1', inputTokens: '1000', cacheReadTokens: '400', outputTokens: '60' } } },
+    ] } } };
+    throw new Error(`Unexpected RPC ${method}`);
+  };
+  vm.runInNewContext(await readFile(new URL('../src/renderer-usage.js', import.meta.url), 'utf8'), sandbox);
+  const read = () => sandbox.__agWallpaperRendererUsage({ now: () => now });
+  const result = await read();
+  assert.equal(result.available, true, result.reason); assert.equal(result.source, 'renderer');
+  assert.equal(result.modelName, 'Gemini 3');
+  assert.equal(result.quota.fiveHour.remaining, .7); assert.equal(result.quota.weekly.remaining, .8);
+  assert.equal(result.context.used, 128000); assert.equal(result.context.capacity, 256000); assert.equal(result.context.ratio, .5);
+  assert.equal(result.context.inputTokens, 1400); assert.equal(result.context.cachedTokens, 400); assert.equal(result.context.cacheHitRate, 400 / 1400);
+  assert.equal(result.tps.recent, 30); assert.equal(calls.at(-1).params.cascadeId, uuid, 'current URL conversation wins over a newer summary');
+  await read();
+  const forced = await sandbox.__agWallpaperRendererUsage({ force: true, now: () => now });
+  assert.equal(forced.refresh.remainingMs, 60_000);
+  const callCount = calls.length;
+  const blocked = await sandbox.__agWallpaperRendererUsage({ force: true, now: () => now + 1 });
+  assert.equal(blocked.refresh.throttled, true); assert.equal(blocked.refresh.remainingMs, 59_999);
+  assert.equal(calls.length, callCount, 'cooldown blocks the force RPC');
+  now += 60_000;
+  const allowed = await sandbox.__agWallpaperRendererUsage({ force: true, now: () => now });
+  assert.equal(allowed.refresh.throttled, false);
+  assert.deepEqual([...new Set(calls.map(call => call.method))].sort(), ['GetAllCascadeTrajectories', 'GetCascadeTrajectory', 'RetrieveUserQuotaSummary']);
+});
+
+test('renderer usage discovers Antigravity LS client from React Fiber and normalizes protobuf-es values', async () => {
+  const uuid = '123e4567-e89b-12d3-a456-426614174000';
+  const calls = [];
+  const ls = {
+    async retrieveUserQuotaSummary(options) {
+      calls.push(['quota', options]);
+      return { response: { groups: [{ displayName: 'Gemini Models', buckets: [
+        { bucketId: 'gemini-5h', remaining: { case: 'remainingFraction', value: .735 }, resetTime: { seconds: 1_800_000_000n, nanos: 500_000_000 } },
+        { bucketId: 'gemini-weekly', remaining: { case: 'remainingFraction', value: .62 }, resetTime: { seconds: '1800003600', nanos: 0 } },
+      ] }] } };
+    },
+    async getCascadeTrajectory(params) {
+      calls.push(['trajectory', params]);
+      return { trajectory: { generatorMetadata: [{ metadata: { case: 'chatModel', value: {
+        responseModel: 'Gemini Pro', streamingDuration: { seconds: 2n, nanos: 500_000_000 },
+        usage: { responseId: 'r1', inputTokens: 1000n, outputTokens: '80', cacheReadTokens: 400n, cacheWriteTokens: 20n },
+        chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: 240200n, maxContextTokens: 512000n,
+          tokenBreakdown: { groups: [{ name: 'System Prompt', numTokens: 40n }, { name: 'Conversation', numTokens: 180n }, { name: 'Tools', numTokens: '20' }] } } },
+      } } }] } };
+    },
+  };
+  const root = { __reactContainer$fiber: { child: { memoizedProps: { value: ls } } } };
+  const sandbox = { window: null, Date, location: { pathname: `/c/${uuid}` }, document: {
+    getElementById: () => root, body: root, querySelector: selector => selector === '[data-testid="model-selector-trigger"]' ? { textContent: 'Gemini 3.1' } : null,
+  } };
+  sandbox.window = sandbox;
+  vm.runInNewContext(await readFile(new URL('../src/renderer-usage.js', import.meta.url), 'utf8'), sandbox);
+  const result = await sandbox.__agWallpaperRendererUsage();
+  assert.equal(result.available, true);
+  assert.equal(result.modelName, 'Gemini 3.1');
+  assert.equal(result.quota.fiveHour.remaining, .735);
+  assert.equal(result.quota.fiveHour.resetAt, new Date(1_800_000_000_500).toISOString());
+  assert.equal(result.context.used, 240200);
+  assert.equal(result.context.capacity, 512000);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.context.breakdown)), [
+    { name: 'System Prompt', numTokens: 40 }, { name: 'Conversation', numTokens: 180 }, { name: 'Tools', numTokens: 20 },
+  ]);
+  assert.equal(calls[0][0], 'quota'); assert.equal(Object.keys(calls[0][1]).length, 0);
+  assert.equal(calls[1][0], 'trajectory'); assert.equal(calls[1][1].cascadeId, uuid);
+  const forced = await sandbox.__agWallpaperRendererUsage({ force: true });
+  assert.equal(forced.refresh.remainingMs, 60_000);
+  assert.equal(calls[2][0], 'quota'); assert.equal(calls[2][1].forceRefresh, true);
+});
+
+test('local Connect JSON transport, usage endpoints, degraded mode, settings restart and single bundle', async t => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'ag-usage-test-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const rpcServer = http.createServer(async (req, res) => {
+    assert.equal(req.url, '/exa.language_server_pb.LanguageServerService/GetUserStatus');
+    assert.equal(req.headers['x-codeium-csrf-token'], 'local-only');
+    assert.equal(req.headers['connect-protocol-version'], '1');
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), {});
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}');
+  });
+  await new Promise(resolve => rpcServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => { rpcServer.closeAllConnections(); rpcServer.close(); });
+  assert.deepEqual(await callAntigravity({ port: rpcServer.address().port, csrf: 'local-only' }, 'GetUserStatus', {}), { ok: true });
+  const usage = createUsageService({ discover: async () => { throw new Error('Host unavailable'); } });
+  const settingsFile = path.join(temp, 'settings.json');
+  const library = { wallpapers: [], counts: {}, customDirs: [] };
+  const options = { port: 0, customDir: path.join(temp, 'custom'), settingsFile, usage };
+  const { server, baseUrl, client } = await createWallpaperServer(library, options);
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const demoResponse = await fetch(`${baseUrl}/api/usage?demo=1`);
+  assert.equal(demoResponse.status, 200);
+  const demo = await demoResponse.json();
+  assert.equal(demo.available, true); assert.equal(demo.demo, true);
+  assert.ok(Math.abs(demo.context.ratio - 0.38) < 0.01);
+  assert.ok(demo.tps.live > 50 && demo.tps.live < 75);
+  assert.equal(demo.context.cacheHitRate, 0.84);
+  assert.equal(demo.context.capacity, 512000);
+  const offlineResponse = await fetch(`${baseUrl}/api/usage?force=1`);
+  assert.equal(offlineResponse.status, 200);
+  const offline = await offlineResponse.json();
+  assert.equal(offline.available, false); assert.equal(typeof offline.reason, 'string');
+  assert.equal(offline.context.ratio, null); assert.equal(offline.quota.fiveHour.remaining, null);
+  assert.equal(offline.tps.generating, false); assert.equal(offline.tps.live, 0);
+  assert.equal(typeof offline.refresh.remainingMs, 'number');
+  const defaults = { showUsage: true, showMascots: true, adaptiveTint: true, codeEnhance: true, convOverlay: 0.22, composerAura: true, mascotAnchor: 'composer-right', mascotPosition: null, habitatProp: 'auto' };
+  const toggles = { showUsage: false, showMascots: false, adaptiveTint: false };
+  assert.deepEqual(await (await fetch(`${baseUrl}/api/settings`)).json(), defaults);
+  const save = body => fetch(`${baseUrl}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
+  const positioned = { ...toggles, codeEnhance: false, convOverlay: 0.22, composerAura: true, mascotAnchor: 'custom', mascotPosition: { x: 0.23, y: 0.91 }, habitatProp: 'vinyl' };
+  assert.deepEqual(await save(positioned), positioned);
+  assert.deepEqual(await save({ showUsage: 'true', showMascots: null, adaptiveTint: 1, codeEnhance: 'false', convOverlay: 'bad', composerAura: 1, mascotAnchor: 'invalid', mascotPosition: { x: -4, y: 2 }, habitatProp: 'bogus' }), { ...toggles, codeEnhance: false, convOverlay: 0.22, composerAura: true, mascotAnchor: 'custom', mascotPosition: { x: 0, y: 1 }, habitatProp: 'vinyl' });
+  for (const habitatProp of ['auto', 'lamp', 'candle', 'starjar', 'coffee', 'cactus', 'books', 'vinyl']) assert.equal((await save({ habitatProp })).habitatProp, habitatProp);
+  const sanitized = { ...toggles, codeEnhance: false, convOverlay: 0.22, composerAura: true, mascotAnchor: 'custom', mascotPosition: { x: 0, y: 1 }, habitatProp: 'vinyl' };
+  assert.deepEqual(JSON.parse(await readFile(settingsFile, 'utf8')), sanitized);
+  const restored = await createWallpaperServer(library, options);
+  t.after(() => { restored.server.closeAllConnections(); restored.server.close(); });
+  assert.deepEqual(await (await fetch(`${restored.baseUrl}/api/settings`)).json(), sanitized);
+  const stacked = { clawd: { x: .72, stackedOn: null }, cat: { x: .72, stackedOn: 'clawd' } };
+  assert.deepEqual((await save({ mascotPosition: stacked })).mascotPosition, stacked);
+  const clamped = await save({ mascotPosition: { clawd: { x: -2, stackedOn: 'cat' }, cat: { x: 4, stackedOn: 'clawd' } } });
+  assert.deepEqual(clamped.mascotPosition, { clawd: { x: 0, stackedOn: null }, cat: { x: 1, stackedOn: null } });
+  assert.deepEqual((await save({ mascotPosition: { clawd: { x: 'invalid' }, cat: { x: .2 } } })).mascotPosition, clamped.mascotPosition);
+  const bundle = await (await fetch(`${baseUrl}/client.js`)).text();
+  assert.equal(bundle, client);
+  assert.ok(bundle.includes('__agWallpaperInstall') && bundle.includes('__agWallpaperWidgets'));
+  assert.ok(bundle.includes('__agWallpaperRendererUsage'));
+  assert.doesNotThrow(() => new Function(injectionSource(bundle, { baseUrl, wallpapers: [] })));
+});
+
+test('widget lifecycle stops timers on pause/hidden and removes observers, listeners and tint on destroy', async () => {
+  const timers = new Map(), observers = [], elements = [];
+  const persistedMascots = [];
+  let nextTimer = 0, playing = true, now = 100_000;
+  class Element extends EventTarget {
+    constructor(tag = 'div') {
+      super(); this.tagName = tag.toUpperCase(); this.children = []; this.hidden = false; this.dataset = {}; this.offsetWidth = tag === 'div' ? 138 : 66; this.offsetHeight = 66; this.parentElement = null;
+      this.style = { setProperty(key, value) { this[key] = value; }, getPropertyValue(key) { return this[key] || ''; }, removeProperty(key) { delete this[key]; } };
+      this.classList = { toggle: (name, force) => { const names = new Set(String(this.className || '').split(/\s+/).filter(Boolean)); if (force === undefined ? !names.has(name) : force) names.add(name); else names.delete(name); this.className = [...names].join(' '); return names.has(name); },
+        add: name => { const names = new Set(String(this.className || '').split(/\s+/).filter(Boolean)); names.add(name); this.className = [...names].join(' '); },
+        remove: name => { const names = new Set(String(this.className || '').split(/\s+/).filter(Boolean)); names.delete(name); this.className = [...names].join(' '); },
+        contains: name => String(this.className || '').split(/\s+/).includes(name) }; this.attributes = new Map();
+      elements.push(this);
+    }
+    append(...children) { for (const child of children) { this.children.push(child); child.parentElement = this; } }
+    insertBefore(child, before) { const index = this.children.indexOf(before); this.children.splice(index < 0 ? this.children.length : index, 0, child); child.parentElement = this; }
+    get lastElementChild() { return this.children.at(-1) || null; }
+    remove() { this.removed = true; if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this); }
+    setAttribute(key, value) { this.attributes.set(key, value); }
+    removeAttribute(key) { this.attributes.delete(key); }
+    hasAttribute(key) { return this.attributes.has(key); }
+    toggleAttribute(key, value) { if (value) this.attributes.set(key, ''); else this.attributes.delete(key); }
+    getBoundingClientRect() { return this.rect || (this.id === 'pets' ? { left: 400, right: 538, top: 400, bottom: 400, width: 138, height: 0 } : this.hasAttribute('data-ag-wallpaper-telemetry') ? { left: 600, right: 900, top: 500, bottom: 528, width: this.parentElement?.rect?.width || 300, height: 28 } : { left: 1100, right: 1134, top: 600, bottom: 634, width: 34, height: 34 }); }
+    setPointerCapture() {}
+    getContext() { return { clearRect() {}, fillRect() {} }; }
+    contains() { return false; }
+    querySelector(selector) { return this._selectors?.get(selector) || null; }
+    matches(selector) { return selector === '.agy-composer-footer' && this.className === 'agy-composer-footer'; }
+    attachShadow() {
+      const nodes = new Map();
+      this.shadow = { innerHTML: '', querySelector(selector) {
+        if (!nodes.has(selector)) { const node = new Element(); node.hidden = selector === '#popover'; nodes.set(selector, node); }
+        return nodes.get(selector);
+      } };
+      return this.shadow;
+    }
+  }
+  class Observer {
+    constructor() { this.connected = false; observers.push(this); }
+    observe() { this.connected = true; }
+    unobserve() {}
+    disconnect() { this.connected = false; }
+  }
+  let generationControl = null;
+  const document = Object.assign(new EventTarget(), {
+    body: new Element('body'), documentElement: new Element('html'), visibilityState: 'visible',
+    createElement: tag => new Element(tag), querySelectorAll: selector => selector === '.surface-composer, [data-testid="agent-input-box"], [data-ag-composer]' ? [composer] : [],
+    querySelector: () => generationControl,
+  });
+  const windowTarget = new EventTarget();
+  const sandbox = { document, window: null, innerWidth: 1280, innerHeight: 720, AbortController, AbortSignal, URLSearchParams,
+    Date: class extends Date { static now() { return now; } },
+    MutationObserver: Observer, ResizeObserver: Observer, matchMedia: () => Object.assign(new EventTarget(), { matches: false }), Event, navigator: { clipboard: { writeText: async value => { sandbox.clipboardValue = value; } } },
+    addEventListener: windowTarget.addEventListener.bind(windowTarget),
+    setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; }, clearTimeout: id => timers.delete(id),
+    fetch: async () => ({ ok: true, json: async () => ({ available: true, demo: true, context: { ratio: 0.38 }, quota: {}, tps: { generating: false, live: 0 }, refresh: {} }) }),
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(await readFile(new URL('../src/mascots.js', import.meta.url), 'utf8'), sandbox);
+  vm.runInNewContext(await readFile(new URL('../src/widgets.js', import.meta.url), 'utf8'), sandbox);
+  const composer = new Element(); composer.className = 'composer';
+  composer.getBoundingClientRect = () => ({ left: 200, right: 1000, top: 500, bottom: 620, width: 800, height: 120 });
+  const footer = new Element(); footer.className = 'agy-composer-footer';
+  const left = new Element(), nativeLast = new Element(); footer.append(left, nativeLast);
+  footer.rect = { left: 200, right: 1000, top: 570, bottom: 600, width: 800, height: 30 };
+  composer._selectors = new Map([['.agy-composer-footer', footer], ['.agy-composer-footer, [data-ag-composer] .toolbar', footer]]);
+  const editor = new Element(); editor.closest = () => composer;
+  editor.tagName = 'TEXTAREA'; editor.value = 'draft'; editor.selectionStart = editor.selectionEnd = 5;
+  editor.focus = () => { editor.focused = true; };
+  editor.setSelectionRange = (start, end) => { editor.selectionStart = start; editor.selectionEnd = end; };
+  editor.dispatchEvent = event => { if (event.type === 'input') editor.inputEvents = (editor.inputEvents || 0) + 1; return EventTarget.prototype.dispatchEvent.call(editor, event); };
+  composer._selectors.set('[data-lexical-editor="true"], [contenteditable="true"], textarea', editor);
+  editor.getBoundingClientRect = composer.getBoundingClientRect;
+  document.querySelectorAll = selector => selector === '[data-ag-composer]' ? [editor] : selector === '.surface-composer, [data-testid="agent-input-box"], [data-ag-composer]' ? [composer] : [];
+  const widgets = sandbox.__agWallpaperWidgets({ baseUrl: 'http://localhost', layer: new Element(), dock: new Element(), getMedia: () => null,
+    isPlaying: () => playing, settings: { showUsage: true, showMascots: true, adaptiveTint: true, mascotAnchor: 'custom', mascotPosition: { x: .5, y: .75 }, habitatProp: 'auto' }, usageDemo: true,
+    onSettingsChange: value => { persistedMascots.push(value); } });
+  // Drain the asynchronous poll without advancing animation timers.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(timers.size > 0);
+  const host = document.body.children[0];
+  const inlineHost = document.body.children.find(el => el.hasAttribute('data-ag-wallpaper-telemetry'));
+  const pill = inlineHost.shadow.querySelector('#pill');
+  assert.equal(footer.children.at(-2), inlineHost, 'inline telemetry sits before the native footer last child');
+  generationControl = new Element();
+  widgets.syncPower();
+  assert.equal(composer.classList.contains('ag-wp-composer-aura'), true, `active generation applies composer aura (${composer.className}; control=${Boolean(generationControl)})`);
+  assert.equal(composer.hasAttribute('data-ag-aura-active'), true);
+  generationControl = null;
+  widgets.syncPower();
+  assert.equal(composer.classList.contains('ag-wp-composer-aura'), false, 'aura clears after generation');
+  generationControl = new Element(); widgets.syncPower();
+  const pets = host.shadow.querySelector('#pets');
+  const [clawd, cat] = pets.children.filter(el => el.tagName === 'BUTTON');
+  const habitat = pets.children.find(el => el.className === 'habitat');
+  habitat.dispatchEvent(new Event('click'));
+  assert.equal(habitat.dataset.prop, 'lamp');
+  assert.equal(persistedMascots.at(-1).habitatProp, 'lamp', 'habitat cycles and persists its selected prop');
+  widgets.updateSettings({ habitatProp: 'auto' });
+  const pointer = (actor, type, x, y) => actor.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { button: 0, pointerId: 1, clientX: x, clientY: y }));
+  const xOf = actor => parseFloat(actor.style.left) + 36;
+  const yOf = actor => -(parseFloat(actor.style.bottom) || 0);
+  const advance = (frames = 1) => {
+    for (let i = 0; i < frames; i++) {
+      now += 16;
+      const entries = [...timers]; timers.clear();
+      for (const [, fn] of entries) fn();
+    }
+  };
+  assert.equal(pets.style.top, '500px');
+  assert.equal(pets.style.height, '0px');
+  assert.equal(pets.style.left, '200px');
+  assert.equal(pets.style.width, '800px');
+  assert.equal(clawd.style.bottom, '0px');
+  assert.equal(cat.style.bottom, '0px');
+  assert.ok(elements.filter(el => el.tagName === 'CANVAS' && el.width === 72).every(el => el.height === 78), 'pet sprite canvas keeps its 78px standing frame with feet on its bottom edge');
+  assert.equal(pill.dataset.compact, 'false'); assert.equal(pill.dataset.minimal, 'false');
+  footer.rect.width = 600; widgets.syncPower();
+  assert.equal(pill.dataset.compact, 'true'); assert.equal(pill.dataset.minimal, 'false');
+  footer.rect.width = 430; widgets.syncPower();
+  assert.equal(pill.dataset.minimal, 'true');
+  assert.ok(Math.abs(yOf(clawd)) <= 2, 'feet start within 2px of composer ledge');
+  const catStart = xOf(cat), clawdStart = xOf(clawd);
+  pointer(clawd, 'pointerdown', 500, 480);
+  pointer(clawd, 'pointermove', 400, 370);
+  assert.equal(clawd.dataset.pose, 'dangle');
+  assert.equal(xOf(cat), catStart, 'dragging Clawd does not move the cat');
+  assert.equal(yOf(clawd), -110);
+  pointer(clawd, 'pointerup', 400, 370);
+  assert.equal(persistedMascots.at(-1).mascotAnchor, 'custom');
+  assert.ok(persistedMascots.at(-1).mascotPosition.clawd.x >= 0 && persistedMascots.at(-1).mascotPosition.clawd.x <= 1);
+  assert.equal(persistedMascots.at(-1).mascotPosition.cat.stackedOn, null);
+  advance(45);
+  assert.ok(Math.abs(yOf(clawd)) <= 2, 'gravity settles back to y=0');
+  assert.equal(xOf(clawd), clawdStart - 100);
+  // Drop the cat above Clawd, then carry the complete stack using its base.
+  pointer(cat, 'pointerdown', catStart, 480);
+  pointer(cat, 'pointermove', xOf(clawd), 380);
+  pointer(cat, 'pointerup', xOf(clawd), 380);
+  assert.equal(cat.dataset.stackedOn, 'clawd');
+  assert.equal(yOf(cat), -30);
+  assert.equal(persistedMascots.at(-1).mascotPosition.cat.stackedOn, 'clawd');
+  pointer(clawd, 'pointerdown', 500, 480);
+  pointer(clawd, 'pointermove', 550, 430);
+  assert.equal(xOf(cat), xOf(clawd));
+  assert.equal(yOf(cat), yOf(clawd) - 30);
+  pointer(clawd, 'pointerup', 550, 430); advance(45);
+  assert.equal(yOf(cat), -30);
+  // A short pointer click hops once; its following DOM click is suppressed.
+  pointer(clawd, 'pointerdown', 500, 480); pointer(clawd, 'pointerup', 502, 481); clawd.dispatchEvent(Object.assign(new Event('click'), { detail: 1 }));
+  advance(5); assert.ok(yOf(clawd) < 0); assert.equal(yOf(cat), yOf(clawd) - 30);
+  advance(50); assert.ok(Math.abs(yOf(clawd)) <= 2);
+  // Lifting the top actor detaches it without moving its former base.
+  const baseX = xOf(clawd);
+  pointer(cat, 'pointerdown', 500, 450); pointer(cat, 'pointermove', 2000, 320); pointer(cat, 'pointerup', 2000, 320);
+  advance(60); assert.equal(cat.dataset.stackedOn, ''); assert.ok(Math.abs(yOf(cat)) <= 2);
+  assert.equal(xOf(clawd), baseX); assert.ok(xOf(cat) <= 776, 'drag is clamped inside composer width');
+  widgets.updateSettings({ mascotAnchor: 'composer-left' }); advance(260);
+  assert.equal(xOf(clawd), 54); assert.equal(xOf(cat), 114);
+  widgets.resetMascots(); advance(220);
+  assert.equal(xOf(clawd), 686); assert.equal(xOf(cat), 746); assert.equal(cat.dataset.stackedOn, '');
+  cat.dispatchEvent(Object.assign(new Event('dblclick'), { detail: 2 }));
+  assert.equal(cat.dataset.pose, 'loaf', 'purple cat double-click enters its cozy loaf pose');
+  cat.dispatchEvent(Object.assign(new Event('dblclick'), { detail: 2 }));
+  assert.notEqual(cat.dataset.pose, 'loaf', 'a second double-click leaves manual loaf mode');
+  widgets.celebrate(); advance(1);
+  assert.ok(yOf(clawd) < 0 && yOf(cat) < 0, 'celebration makes both mascots hop together');
+  advance(60);
+  pill.dispatchEvent(new Event('click'));
+  assert.equal(host.shadow.querySelector('#popover').hidden, false);
+  const compact = host.shadow.querySelector('#compact-btn');
+  compact.dispatchEvent(new Event('click'));
+  assert.equal(editor.value, 'draft/compact');
+  assert.equal(editor.focused, true);
+  assert.equal(editor.inputEvents, 1);
+  assert.equal(compact.textContent, '✓ 已填入');
+  assert.equal(sandbox.clipboardValue, '/compact');
+  const feedbackTimer = [...timers].find(([, fn]) => String(fn).includes('button.textContent'));
+  assert.ok(feedbackTimer, 'compact feedback reset is scheduled');
+  timers.delete(feedbackTimer[0]);
+  feedbackTimer[1]();
+  assert.equal(compact.textContent, '/compact');
+  assert.match(host.shadow.innerHTML, /context-track/);
+  assert.doesNotMatch(host.shadow.innerHTML, /class="vial"|id="liquid"/);
+  playing = false; widgets.syncPower();
+  assert.equal(timers.size, 0, 'paused wallpaper has no scheduled frames or polls');
+  assert.equal(observers.filter(o => o.connected).length, 1, 'only wallpaper replacement observer remains active');
+  playing = true; widgets.syncPower();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(timers.size > 0);
+  document.visibilityState = 'hidden'; document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(timers.size, 0, 'hidden document has no scheduled frames or polls');
+  widgets.destroy();
+  assert.equal(composer.classList.contains('ag-wp-composer-aura'), false, 'destroy removes aura class');
+  assert.equal(host.removed, true); assert.equal(inlineHost.removed, true); assert.equal(observers.some(o => o.connected), false);
+  assert.equal(document.documentElement.style.getPropertyValue('--ag-wp-accent'), '');
+  assert.ok(elements.filter(el => el.tagName === 'CANVAS').every(el => el.width === 0));
+  document.visibilityState = 'visible'; document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(timers.size, 0, 'destroy removes the visibility listener');
+});
 
 test('Steam 多库路径解析', () => {
   assert.deepEqual(libraryPaths(String.raw`"libraryfolders" { "0" { "path" "D:\\Steam" } "1" { "path" "E:\\SteamLibrary" } }`), ['D:\\Steam', 'E:\\SteamLibrary']);
@@ -67,11 +501,15 @@ test('扫描、本地文件服务、视频分片、Web 相对资源与路径隔�
   const savedSettingsRes = await fetch(`${baseUrl}/api/settings`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: 'test-id', darkness: 0.42, muted: false, volume: 0.75, showProgress: false }),
+    body: JSON.stringify({ id: 'test-id', darkness: 0.42, convOverlay: 0.9, composerAura: false, muted: false, volume: 0.75, showProgress: false }),
   });
   assert.equal(savedSettingsRes.status, 200);
-  assert.deepEqual(await savedSettingsRes.json(), { id: 'test-id', darkness: 0.42, muted: false, volume: 0.75, showProgress: false });
-  assert.deepEqual(await (await fetch(`${baseUrl}/api/settings`)).json(), { id: 'test-id', darkness: 0.42, muted: false, volume: 0.75, showProgress: false });
+  const savedExpected = { id: 'test-id', darkness: 0.42, convOverlay: 0.85, composerAura: false, muted: false, volume: 0.75, showProgress: false, showUsage: true, showMascots: true, adaptiveTint: true, codeEnhance: true, mascotAnchor: 'composer-right', mascotPosition: null, habitatProp: 'auto' };
+  assert.deepEqual(await savedSettingsRes.json(), savedExpected);
+  assert.deepEqual(await (await fetch(`${baseUrl}/api/settings`)).json(), savedExpected);
+  const zeroOverlay = await fetch(`${baseUrl}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ convOverlay: -1, composerAura: true }) });
+  assert.equal((await zeroOverlay.json()).convOverlay, 0);
+  assert.equal((await (await fetch(`${baseUrl}/api/settings`)).json()).composerAura, true);
   const catalogWithSettings = await (await fetch(`${baseUrl}/api/wallpapers`)).json();
   assert.equal(catalogWithSettings.settings.id, 'test-id');
   // 模拟服务重启后从 settings.json 自动恢复上次配置
@@ -158,7 +596,7 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
       super();
       this.tagName = tagName.toUpperCase();
       this.id = '';
-      this.style = { cssText: '', opacity: '', display: '' };
+      this.style = { cssText: '', opacity: '', display: '', setProperty(key, value) { this[key] = value; }, removeProperty(key) { delete this[key]; }, getPropertyValue(key) { return this[key] || ''; } };
       this.attributes = new Map();
       this.children = [];
       this.classList = {
@@ -187,11 +625,13 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
     setAttribute(k, v) { this.attributes.set(k, String(v)); }
     getAttribute(k) { return this.attributes.get(k); }
     removeAttribute(k) { this.attributes.delete(k); if (k === 'src') this.src = ''; }
-    append(...nodes) { this.children.push(...nodes); }
+    append(...nodes) { this.children.push(...nodes); for (const node of nodes) node.parentElement = this; }
+    insertBefore(node, before) { const index = this.children.indexOf(before); this.children.splice(index < 0 ? this.children.length : index, 0, node); node.parentElement = this; }
     prepend(...nodes) { this.children.unshift(...nodes); }
-    remove() {}
+    remove() { this.removed = true; if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this); }
+    get parentNode() { return this.parentElement; }
     querySelector() { return null; }
-    querySelectorAll() { return []; }
+    querySelectorAll(selector) { return selector === 'pre' && this.codeBlocks ? this.codeBlocks : []; }
     closest() { return null; }
     getBoundingClientRect() { return { width: 0, height: 0 }; }
     click() { this.dispatchEvent(new Event('click')); }
@@ -213,6 +653,7 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
       };
       for (const [id, tag] of [
         ['wallpapers', 'select'], ['darkness', 'input'], ['value', 'output'],
+        ['conv-overlay', 'input'], ['conv-overlay-value', 'output'],
         ['status', 'p'], ['panel', 'section'], ['toggle', 'button'],
         ['enabled', 'button'], ['remove', 'button'], ['import', 'button'],
         ['open-dir', 'button'], ['custom-actions', 'div'], ['rename', 'button'],
@@ -221,6 +662,7 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
         ['video-controls', 'div'], ['show-progress', 'input'], ['progress-wrap', 'div'],
         ['progress', 'input'], ['time-current', 'span'], ['time-duration', 'span'],
         ['mute', 'button'], ['volume', 'input'], ['volume-value', 'output'],
+        ['showUsage', 'input'], ['showMascots', 'input'], ['adaptiveTint', 'input'], ['composerAura', 'input'], ['codeEnhance', 'input'], ['mascotAnchor', 'select'], ['mascot-reset', 'button'],
       ]) make(id, tag);
       this._shadowElements = elements;
       return {
@@ -233,6 +675,7 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
   const storage = new Map();
   const createdVideos = [];
   const docTarget = new EventTarget();
+  let conversation = null;
   const document = {
     head: new FakeElement('head'),
     body: new FakeElement('body'),
@@ -243,7 +686,7 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
       if (tag === 'video') createdVideos.push(el);
       return el;
     },
-    querySelector() { return null; },
+    querySelector(selector) { return selector.includes('conversation-view') || selector === 'main' ? conversation : null; },
     addEventListener: docTarget.addEventListener.bind(docTarget),
   };
   const winTarget = new EventTarget();
@@ -274,6 +717,10 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
     { id: 'v1', source: 'custom', title: 'Demo Video', type: 'video', file: 'demo.mp4' },
     { id: 'i1', source: 'custom', title: 'Demo Image', type: 'image', file: 'demo.png' },
   ];
+  const pre = new FakeElement('pre');
+  pre.textContent = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join('\n');
+  const originalStyle = 'color: red'; pre.setAttribute('style', originalStyle);
+  conversation = new FakeElement('main'); conversation.codeBlocks = [pre]; conversation.append(pre);
   await sandbox.__agWallpaperInstall({ baseUrl: 'http://127.0.0.1:32190', wallpapers });
 
   const host = document.body.children.find((el) => el.id === 'ag-wallpaper-controls');
@@ -283,6 +730,14 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
   assert.equal(ui.get('#video-controls').hidden, false);
   assert.equal(ui.get('#progress-wrap').hidden, false);
   assert.equal(video.muted, true);
+  let fold = pre.parentElement.children.find(node => node.getAttribute('data-ag-wp-code-fold') === '1');
+  assert.ok(fold, 'long completed code blocks receive a manual fold control');
+  assert.match(fold.textContent, /折叠.*30 行/);
+  fold.click();
+  assert.equal(pre.style.maxHeight, '168px');
+  assert.match(fold.textContent, /展开.*30 行/);
+  fold.click();
+  assert.equal(pre.style.maxHeight, '');
 
   // 元数据加载后，进度条启用并同步时长与当前进度
   video.duration = 125;
@@ -312,6 +767,24 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
   ui.get('#show-progress').dispatchEvent(new Event('change'));
   assert.equal(ui.get('#progress-wrap').hidden, true);
   assert.equal(JSON.parse(storage.get('ag-wallpaper-settings')).showProgress, false);
+  for (const key of ['showUsage', 'showMascots', 'adaptiveTint']) {
+    assert.equal(ui.get(`#${key}`).checked, true);
+    ui.get(`#${key}`).checked = false;
+    ui.get(`#${key}`).dispatchEvent(new Event('change'));
+    assert.equal(JSON.parse(storage.get('ag-wallpaper-settings'))[key], false);
+    assert.equal(sandbox.__agWallpaper.getState()[key], false);
+  }
+  assert.equal(ui.get('#codeEnhance').checked, true);
+  ui.get('#codeEnhance').checked = false;
+  ui.get('#codeEnhance').dispatchEvent(new Event('change'));
+  assert.equal(fold.removed, true, 'disabling code enhancement removes fold controls');
+  assert.equal(pre.getAttribute('style'), originalStyle, 'disabling restores the original pre style');
+  assert.equal(JSON.parse(storage.get('ag-wallpaper-settings')).codeEnhance, false);
+  assert.equal(sandbox.__agWallpaper.getState().codeEnhance, false);
+  ui.get('#codeEnhance').checked = true;
+  ui.get('#codeEnhance').dispatchEvent(new Event('change'));
+  fold = pre.parentElement.children.find(node => node.getAttribute('data-ag-wp-code-fold') === '1');
+  fold.click();
 
   // 点击静音按钮开启声音，并调节音量
   ui.get('#mute').click();
@@ -338,6 +811,8 @@ test('客户端视频进度条、声音控制与暂停恢复逻辑', async () =>
   assert.equal(ui.get('#video-controls').hidden, true);
 
   sandbox.__agWallpaper.destroy();
+  assert.equal(fold.removed, true, 'destroy removes code fold controls');
+  assert.equal(pre.getAttribute('style'), originalStyle, 'destroy restores original pre styles');
 });
 
 test('Antigravity CDP 端口关闭后自动触发退出回调', async (t) => {
