@@ -138,6 +138,15 @@
       @keyframes ag-wp-orbit-spin { to { transform: rotate(360deg); } }
       html.ag-wallpaper-active.ag-wp-optical-composer.ag-wp-optical-paused .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="input-cancel-button"]::before { animation-play-state: paused; }
       @media (prefers-reduced-motion: reduce) { html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="input-cancel-button"]::before { animation: none; } }
+      html.ag-wallpaper-active .agy-user-bubble-frame {
+        background: transparent !important; padding: 0 !important; box-shadow: none !important;
+      }
+      html.ag-wallpaper-active .agy-user-bubble,
+      html.ag-wallpaper-active [data-testid="user-message-bubble"] {
+        background: rgba(16, 18, 26, .28) !important;
+        backdrop-filter: blur(10px) saturate(135%) !important; -webkit-backdrop-filter: blur(10px) saturate(135%) !important;
+        border: 1px solid rgba(255, 255, 255, .10) !important; box-shadow: none !important;
+      }
       html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid="conversation-view"] pre,
       html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-cascade-id] pre {
         background: rgba(11,13,19,.78) !important; border: 1px solid rgba(255,255,255,.09) !important; border-radius: 12px !important;
