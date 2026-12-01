@@ -288,6 +288,7 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
     disconnect() { this.connected = false; }
   }
   let generationControl = null;
+  let usagePayload = { available: true, demo: true, context: { ratio: 0.38, used: 194560, capacity: 512000, inputTokens: 18000, outputTokens: 192300, cachedTokens: 48400, breakdown: [{ name: 'system', numTokens: 18400 }, { name: 'conversation', numTokens: 192300 }, { name: 'tools', numTokens: 48400 }] }, quota: { fiveHour: { remaining: .72 }, weekly: { remaining: .81 } }, tps: { generating: false, live: 0 }, refresh: {} };
   const document = Object.assign(new EventTarget(), {
     body: new Element('body'), documentElement: new Element('html'), visibilityState: 'visible',
     createElement: tag => new Element(tag), querySelectorAll: selector => selector === '.surface-composer, [data-testid="agent-input-box"], [data-ag-composer]' ? [composer] : [],
@@ -299,7 +300,7 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
     MutationObserver: Observer, ResizeObserver: Observer, matchMedia: () => Object.assign(new EventTarget(), { matches: false }), Event, navigator: { clipboard: { writeText: async value => { sandbox.clipboardValue = value; } } },
     addEventListener: windowTarget.addEventListener.bind(windowTarget),
     setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; }, clearTimeout: id => timers.delete(id),
-    fetch: async () => ({ ok: true, json: async () => ({ available: true, demo: true, context: { ratio: 0.38 }, quota: {}, tps: { generating: false, live: 0 }, refresh: {} }) }),
+    fetch: async () => ({ ok: true, json: async () => usagePayload }),
   };
   sandbox.window = sandbox;
   vm.runInNewContext(await readFile(new URL('../src/mascots.js', import.meta.url), 'utf8'), sandbox);
@@ -327,6 +328,24 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
   const host = document.body.children[0];
   const inlineHost = footer.children.find(el => el.hasAttribute('data-ag-wallpaper-telemetry'));
   const pill = inlineHost.shadow.querySelector('#pill');
+  const popover = host.shadow.querySelector('#popover');
+  assert.equal(host.shadow.querySelector('#quota-pace').textContent, '充裕');
+  assert.equal(host.shadow.querySelector('#quota-pace').dataset.state, 'healthy');
+  usagePayload = { ...usagePayload, quota: { fiveHour: { remaining: .35 }, weekly: { remaining: .7 } } };
+  widgets.setDemo(true); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.shadow.querySelector('#quota-pace').textContent, '余量偏紧');
+  assert.equal(host.shadow.querySelector('#quota-pace').dataset.state, 'tight');
+  usagePayload = { ...usagePayload, quota: { fiveHour: { remaining: .15 }, weekly: { remaining: .7 } } };
+  widgets.setDemo(true); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.shadow.querySelector('#quota-pace').textContent, '额度偏低');
+  assert.equal(host.shadow.querySelector('#five-bar').dataset.health, 'low');
+  const conversation = host.shadow.querySelector('#segment-conversation');
+  conversation.dispatchEvent(new Event('pointerenter'));
+  assert.match(host.shadow.querySelector('#slice-readout').textContent, /^对话轮次 · 192\.3k \(37\.6%\)$/);
+  assert.equal(conversation.hasAttribute('data-active'), true);
+  conversation.dispatchEvent(new Event('pointerleave'));
+  assert.equal(host.shadow.querySelector('#slice-readout').textContent, '输入 18.0K / 输出 192.3K / 缓存 48.4K');
+  assert.equal(conversation.hasAttribute('data-active'), false);
   assert.equal(footer.children.at(-2), inlineHost, 'inline telemetry sits before the native footer last child');
   assert.equal(footer.insertCount, 1);
   widgets.syncPower(); widgets.syncPower();
