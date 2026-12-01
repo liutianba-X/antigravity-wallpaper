@@ -28,6 +28,9 @@
         .pool{margin-top:10px}.pool .row{font-size:10px;color:#ffffffa6}.pool-name{display:flex;align-items:center;gap:5px;min-width:0}.pool-icon{font-size:11px;color:#ffffff65}.pool .mono{white-space:nowrap;color:#ffffffb8;font-variant-numeric:tabular-nums}.meter{height:3.5px;border-radius:4px;background:#ffffff0e;margin-top:7px;overflow:hidden}.meter i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,var(--ag-wp-accent,#3b82f6),#98baff);box-shadow:0 0 7px rgba(var(--ag-wp-accent-rgb,59,130,246),.42);transition:width .9s ease,background .2s ease,box-shadow .2s ease}.meter i[data-health="tight"]{background:linear-gradient(90deg,#d9a747,#f1cc7a);box-shadow:0 0 7px #edba6455}.meter i[data-health="low"]{background:linear-gradient(90deg,#d9665e,#f39b91);box-shadow:0 0 7px #f1746455}
         .actions{margin-top:16px;padding-top:10px;border-top:1px solid #ffffff12}#source{font-size:10px;color:#ffffff60}.action-buttons{display:flex;align-items:center;gap:6px}#refresh,#compact-btn{border:1px solid #ffffff1c;background:#ffffff04;border-radius:999px;padding:3px 10px;font-size:10px}#refresh:hover,#compact-btn:hover{background:#ffffff0e}#refresh:disabled{cursor:default;color:#ffffff60}#compact-btn[data-warning="true"]{color:#f4c56e;border-color:#d99a3b66;background:#d99a3b18}#compact-btn[data-filled="true"]{color:#9ee0bd}#reason{font-size:10px;color:#c6bca9;margin:8px 0 0;overflow-wrap:anywhere}
         #pets{position:absolute;height:0;pointer-events:none;isolation:isolate;user-select:none}
+        #scroll-bottom{position:absolute;z-index:1;display:grid;place-items:center;width:32px;height:32px;padding:0;border-radius:999px;pointer-events:auto;background:rgba(20,22,30,.78);backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%);border:1px solid #ffffff26;box-shadow:0 3px 12px #0003,inset 0 1px #ffffff08;transition:opacity .16s ease,transform .16s ease,background .16s ease,box-shadow .16s ease,display .16s allow-discrete}
+        #scroll-bottom:hover,#scroll-bottom:focus-visible{background:rgba(28,30,40,.88);border-color:rgba(var(--ag-wp-accent-rgb,59,130,246),.5);box-shadow:0 0 12px rgba(var(--ag-wp-accent-rgb,59,130,246),.22);outline:none}#scroll-bottom svg{width:16px;height:16px}#scroll-bottom[hidden]{opacity:0;transform:translateY(4px)}
+        @starting-style{#scroll-bottom:not([hidden]){opacity:0;transform:translateY(4px)}}
         .pet{position:absolute;width:72px;height:78px;pointer-events:auto;background:none;border:0;padding:0;touch-action:none;cursor:grab;transform-origin:50% 100%;filter:drop-shadow(0 0 5px rgba(var(--ag-wp-accent-rgb,59,130,246),.22))}.pet[data-dragging]{cursor:grabbing}.pet:focus-visible{outline:1px dashed var(--ag-wp-accent);border-radius:6px}.pet canvas{display:block;width:72px;height:78px;image-rendering:pixelated;pointer-events:none}
         .pet-shadow{position:absolute;top:-2px;width:42px;height:4px;border-radius:50%;background:radial-gradient(ellipse,#28222750,rgba(var(--ag-wp-accent-rgb,59,130,246),.16) 50%,transparent 75%);pointer-events:none}
         .habitat{position:absolute;bottom:0;width:30px;height:36px;image-rendering:pixelated;pointer-events:auto;cursor:pointer;filter:drop-shadow(0 0 9px rgba(var(--ag-wp-accent-rgb,59,130,246),.25));transition:filter .2s}.habitat:hover{filter:drop-shadow(0 0 7px rgba(var(--ag-wp-accent-rgb,59,130,246),.5)) drop-shadow(0 0 17px #edba6438)}.habitat[data-night="true"]{filter:drop-shadow(0 0 6px #edba6470) drop-shadow(0 0 17px #edba6438)}
@@ -46,7 +49,8 @@
           </div>
           <div class="row actions"><span id="source">本地 RPC</span><span class="action-buttons"><button id="compact-btn" type="button">/compact</button><button id="refresh" type="button">刷新</button></span></div><p id="reason" role="status" hidden></p>
         </div>
-      </section><div id="pets" aria-label="像素小桌宠" title="拖拽移动 · 点击互动"></div>`;
+      </section><div id="pets" aria-label="像素小桌宠" title="拖拽移动 · 点击互动"></div>
+      <button id="scroll-bottom" type="button" aria-label="回到底部" title="回到底部" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6"/></svg></button>`;
     document.body.append(host);
     const inlineHost = document.createElement('span');
     inlineHost.setAttribute('data-ag-wallpaper-telemetry', '1');
@@ -154,6 +158,59 @@
       prismCard.addEventListener('pointerleave', clearPrismPointer, { passive: true });
     }
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    const scrollBottom = $('scroll-bottom');
+    const turnSelector = '[data-testid="user-message"], [data-message-author="user"], .surface-user-message';
+    let conversationScroller = null;
+
+    function findConversationScroller() {
+      for (const selector of ['[data-testid="user-message"]', '[data-testid="conversation-view"]', '[data-cascade-id]', 'main']) {
+        for (const marker of document.querySelectorAll(selector)) {
+          for (let node = marker; node; node = node.parentElement) {
+            if (node.scrollHeight > node.clientHeight + 80
+              && (node === document.scrollingElement || /^(auto|scroll|overlay)$/.test(getComputedStyle(node).overflowY))) return node;
+          }
+        }
+      }
+      return null;
+    }
+    function updateScrollBottom() {
+      const rect = composer?.getBoundingClientRect();
+      scrollBottom.hidden = !awake() || !conversationScroller || !rect || rect.width <= 100 || rect.height <= 20
+        || rect.bottom <= 0 || rect.top >= innerHeight
+        || conversationScroller.scrollHeight - conversationScroller.scrollTop - conversationScroller.clientHeight < 140;
+      if (scrollBottom.hidden) return;
+      scrollBottom.style.left = `${rect.left + rect.width / 2 - 16}px`;
+      scrollBottom.style.top = `${rect.top - 44}px`;
+    }
+    function setConversationScroller(next) {
+      if (conversationScroller === next) return;
+      if (conversationScroller) {
+        conversationScroller.removeEventListener('scroll', updateScrollBottom);
+        resize.unobserve(conversationScroller);
+      }
+      conversationScroller = next;
+      if (next) {
+        next.addEventListener('scroll', updateScrollBottom, { passive: true, signal });
+        resize.observe(next);
+      }
+    }
+    function navigateTurn(event) {
+      if (!awake() || !event.altKey || event.ctrlKey || event.metaKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      setConversationScroller(findConversationScroller());
+      const turns = [...document.querySelectorAll(turnSelector)].filter(turn => (!conversationScroller || conversationScroller.contains(turn))
+        && !turn.parentElement?.closest?.(turnSelector));
+      const top = conversationScroller && conversationScroller !== document.scrollingElement
+        ? conversationScroller.getBoundingClientRect().top + conversationScroller.clientTop : 0;
+      const target = event.key === 'ArrowUp'
+        ? turns.filter(turn => turn.getBoundingClientRect().top < top - 2).at(-1)
+        : turns.find(turn => turn.getBoundingClientRect().top > top + 2);
+      if (!target) return;
+      target.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'start' });
+      event.preventDefault();
+    }
+    scrollBottom.addEventListener('click', () => {
+      if (awake() && conversationScroller) conversationScroller.scrollTo({ top: conversationScroller.scrollHeight, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+    }, { signal });
 
     function setAccent(rgb) {
       tint = rgb;
@@ -356,6 +413,8 @@
       const pillRect = inlineHost.getBoundingClientRect();
       pets.hidden = !config.showMascots || !hasComposer;
       if (hasComposer) rig.layout({ left: rect.left, top: rect.top, width: rect.width });
+      setConversationScroller(awake() ? findConversationScroller() : null);
+      updateScrollBottom();
       if (popover.hidden) return;
       const popWidth = Math.min(328, innerWidth - 24);
       const popHeight = Math.min(popover.scrollHeight || 450, innerHeight - 24);
@@ -391,6 +450,7 @@
       syncComposerAura();
       if (!awake()) { detachPrismTracker(); return; }
       syncPrismTracker();
+      updateScrollBottom();
       const relevant = records.filter(record => !host.contains(record.target) && !inlineHost.contains(record.target));
       if (!composer?.isConnected || !inlineHost.isConnected || !inlinePlacementIsValid()
         || relevant.some(record => record.type === 'childList' || record.type === 'attributes' && record.attributeName === 'class')) scheduleLayout();
@@ -427,6 +487,7 @@
       clearTimeout(tickTimer); clearTimeout(tintTimer); clearTimeout(pollTimer); clearTimeout(layoutTimer);
       layoutTimer = null;
       mutation.disconnect(); resize.disconnect();
+      setConversationScroller(null); updateScrollBottom();
       document.documentElement.classList.toggle('ag-wp-optical-paused', !awake() || reducedMotion.matches);
       host.toggleAttribute('data-paused', !awake());
       syncComposerAura();
@@ -484,7 +545,7 @@
     };
     document.addEventListener('pointerdown', event => { closeOutside(event); activity(); }, { signal });
     document.addEventListener('click', closeOutside, { signal });
-    document.addEventListener('keydown', event => { activity(); if (event.key === 'Escape') { openPopover(false); } }, { signal });
+    document.addEventListener('keydown', event => { activity(); if (event.key === 'Escape') { openPopover(false); } navigateTurn(event); }, { signal });
     document.addEventListener('visibilitychange', syncPower, { signal });
     addEventListener('resize', scheduleLayout, { signal });
     addEventListener('scroll', scheduleLayout, { signal, capture: true, passive: true });
@@ -499,6 +560,7 @@
       setDemo(value) { demo = Boolean(value); requestEpoch++; request?.abort(); data = null; cooldownUntil = 0; render(); if (!busy) void poll(); },
       destroy() {
         disposed = true; requestEpoch++; controller.abort(); request?.abort(); mediaController?.abort();
+        setConversationScroller(null); scrollBottom.remove();
         auraComposer?.classList.remove('ag-wp-composer-aura'); auraComposer?.removeAttribute('data-ag-aura-active'); auraComposer?.removeAttribute('data-ag-aura-paused'); auraComposer = null;
         for (const timer of [pollTimer, tickTimer, tintTimer, layoutTimer, compactFeedbackTimer]) clearTimeout(timer);
         detachPrismTracker(); document.documentElement.classList.remove('ag-wp-optical-paused'); mutation.disconnect(); resize.disconnect(); mediaObserver.disconnect(); rig.destroy(); host.remove(); inlineHost.remove(); canvas.width = canvas.height = 0;

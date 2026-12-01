@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import http from 'node:http';
+import { getEventListeners } from 'node:events';
 import { discoverWorkshopRoots, libraryPaths, scanLibrary } from '../src/library.js';
 import { createWallpaperServer, parseRange } from '../src/server.js';
 import { isWorkbench, injectionSource, watchWorkbenches } from '../src/cdp.js';
@@ -269,7 +270,7 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
     getBoundingClientRect() { return this.rect || (this.id === 'pets' ? { left: 400, right: 538, top: 400, bottom: 400, width: 138, height: 0 } : this.hasAttribute('data-ag-wallpaper-telemetry') ? { left: 600, right: 900, top: 500, bottom: 528, width: this.parentElement?.rect?.width || 300, height: 28 } : { left: 1100, right: 1134, top: 600, bottom: 634, width: 34, height: 34 }); }
     setPointerCapture() {}
     getContext() { return { clearRect() {}, fillRect() {} }; }
-    contains() { return false; }
+    contains(target) { for (let node = target; node; node = node.parentElement) if (node === this) return true; return false; }
     querySelector(selector) { return this._selectors?.get(selector) || null; }
     matches(selector) { return selector === '.agy-composer-footer' && this.className === 'agy-composer-footer'; }
     attachShadow() {
@@ -282,7 +283,7 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
     }
   }
   class Observer {
-    constructor() { this.connected = false; observers.push(this); }
+    constructor(callback) { this.callback = callback; this.connected = false; observers.push(this); }
     observe() { this.connected = true; }
     unobserve() {}
     disconnect() { this.connected = false; }
@@ -295,9 +296,11 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
     querySelector: () => generationControl,
   });
   const windowTarget = new EventTarget();
+  const reducedMotion = Object.assign(new EventTarget(), { matches: false });
   const sandbox = { document, window: null, innerWidth: 1280, innerHeight: 720, AbortController, AbortSignal, URLSearchParams,
     Date: class extends Date { static now() { return now; } },
-    MutationObserver: Observer, ResizeObserver: Observer, matchMedia: () => Object.assign(new EventTarget(), { matches: false }), Event, navigator: { clipboard: { writeText: async value => { sandbox.clipboardValue = value; } } },
+    MutationObserver: Observer, ResizeObserver: Observer, matchMedia: () => reducedMotion, Event, navigator: { clipboard: { writeText: async value => { sandbox.clipboardValue = value; } } },
+    getComputedStyle: node => ({ overflowY: node.overflowY || 'visible' }),
     addEventListener: windowTarget.addEventListener.bind(windowTarget),
     setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; }, clearTimeout: id => timers.delete(id),
     fetch: async () => ({ ok: true, json: async () => usagePayload }),
@@ -318,7 +321,27 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
   editor.dispatchEvent = event => { if (event.type === 'input') editor.inputEvents = (editor.inputEvents || 0) + 1; return EventTarget.prototype.dispatchEvent.call(editor, event); };
   composer._selectors.set('[data-lexical-editor="true"], [contenteditable="true"], textarea', editor);
   editor.getBoundingClientRect = composer.getBoundingClientRect;
-  document.querySelectorAll = selector => selector === '[data-ag-composer]' ? [editor] : selector === '.surface-composer, [data-testid="agent-input-box"], [data-ag-composer]' ? [composer] : [];
+  const makeScroller = () => {
+    const node = new Element();
+    Object.assign(node, { scrollHeight: 2000, clientHeight: 400, scrollTop: 300, clientTop: 0, overflowY: 'auto',
+      rect: { top: 100, bottom: 500, left: 200, right: 1000, width: 800, height: 400 } });
+    node.scrollTo = options => { node.lastScroll = options; node.scrollTop = Math.min(options.top, node.scrollHeight - node.clientHeight); node.dispatchEvent(new Event('scroll')); };
+    return node;
+  };
+  let scroller = makeScroller(), turns = [];
+  const turnSelector = '[data-testid="user-message"], [data-message-author="user"], .surface-user-message';
+  const markers = ['[data-testid="user-message"]', '[data-testid="conversation-view"]', '[data-cascade-id]', 'main'];
+  let markerSelector = markers[0];
+  const turnCalls = [];
+  for (const offset of [0, 300, 600]) {
+    const turn = new Element(); scroller.append(turn);
+    turn.getBoundingClientRect = () => ({ top: scroller.rect.top + offset - scroller.scrollTop });
+    turn.scrollIntoView = options => { turnCalls.push({ turn, options }); scroller.scrollTop = offset; scroller.dispatchEvent(new Event('scroll')); };
+    turns.push(turn);
+  }
+  document.querySelectorAll = selector => selector === '[data-ag-composer]' ? [editor]
+    : selector === '.surface-composer, [data-testid="agent-input-box"], [data-ag-composer]' ? [composer]
+    : selector === turnSelector ? turns : selector === markerSelector ? [turns[0] || scroller] : [];
   const widgets = sandbox.__agWallpaperWidgets({ baseUrl: 'http://localhost', layer: new Element(), dock: new Element(), getMedia: () => null,
     isPlaying: () => playing, settings: { showUsage: true, showMascots: true, adaptiveTint: true, mascotAnchor: 'custom', mascotPosition: { x: .5, y: .75 }, habitatProp: 'auto' }, usageDemo: true,
     onSettingsChange: value => { persistedMascots.push(value); } });
@@ -329,6 +352,73 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
   const inlineHost = footer.children.find(el => el.hasAttribute('data-ag-wallpaper-telemetry'));
   const pill = inlineHost.shadow.querySelector('#pill');
   const popover = host.shadow.querySelector('#popover');
+  const scrollBottom = host.shadow.querySelector('#scroll-bottom');
+  assert.match(host.shadow.innerHTML, /id="scroll-bottom"[^>]*aria-label="回到底部"[^>]*title="回到底部"/);
+  assert.equal(scrollBottom.hidden, false, 'scrolled-up conversation shows the button');
+  assert.equal(scrollBottom.style.left, '584px', 'button is centered over the composer');
+  assert.equal(scrollBottom.style.top, '456px');
+  assert.equal(getEventListeners(scroller, 'scroll').length, 1);
+  scroller.scrollTop = 1461; scroller.dispatchEvent(new Event('scroll'));
+  assert.equal(scrollBottom.hidden, true, '139px from the bottom hides the button');
+  scroller.scrollTop = 1460; scroller.dispatchEvent(new Event('scroll'));
+  assert.equal(scrollBottom.hidden, false, '140px from the bottom shows the button');
+  scrollBottom.dispatchEvent(new Event('click'));
+  assert.equal(scroller.lastScroll.top, 2000);
+  assert.equal(scroller.lastScroll.behavior, 'smooth');
+  assert.equal(scrollBottom.hidden, true);
+  const key = (name, modifiers = {}) => {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { key: name, altKey: true, ctrlKey: false, metaKey: false, ...modifiers });
+    document.dispatchEvent(event); return event;
+  };
+  scroller.scrollTop = 450;
+  assert.equal(key('ArrowUp').defaultPrevented, true);
+  assert.equal(turnCalls.at(-1).turn, turns[1], 'up jumps to the preceding turn from between turns');
+  assert.equal(turnCalls.at(-1).options.behavior, 'smooth');
+  assert.equal(turnCalls.at(-1).options.block, 'start');
+  key('ArrowUp'); assert.equal(turnCalls.at(-1).turn, turns[0], 'up skips the currently aligned turn');
+  assert.equal(key('ArrowUp').defaultPrevented, false, 'first turn leaves browser behavior alone');
+  assert.equal(key('ArrowDown').defaultPrevented, true);
+  assert.equal(turnCalls.at(-1).turn, turns[1]);
+  key('ArrowDown'); assert.equal(turnCalls.at(-1).turn, turns[2]);
+  assert.equal(key('ArrowDown').defaultPrevented, false, 'last turn leaves browser behavior alone');
+  for (const modifiers of [{ ctrlKey: true }, { metaKey: true }, { altKey: false }]) assert.equal(key('ArrowUp', modifiers).defaultPrevented, false);
+  reducedMotion.matches = true;
+  key('ArrowUp'); assert.equal(turnCalls.at(-1).options.behavior, 'auto');
+  scrollBottom.dispatchEvent(new Event('click')); assert.equal(scroller.lastScroll.behavior, 'auto');
+  reducedMotion.matches = false;
+  for (const selector of markers) {
+    markerSelector = selector; widgets.syncPower();
+    assert.equal(getEventListeners(scroller, 'scroll').length, 1, `${selector} resolves the scroller without duplicate listeners`);
+  }
+  scroller.overflowY = 'hidden'; widgets.syncPower();
+  assert.equal(scrollBottom.hidden, true, 'overflowing but non-scrollable ancestors are ignored');
+  assert.equal(getEventListeners(scroller, 'scroll').length, 0);
+  scroller.overflowY = 'auto'; scroller.scrollHeight = 480; widgets.syncPower();
+  assert.equal(scrollBottom.hidden, true, 'overflow must exceed 80px');
+  scroller.scrollHeight = 2000; scroller.scrollTop = 300; widgets.syncPower();
+  const oldScroller = scroller;
+  scroller = makeScroller(); scroller.append(...turns);
+  const mutation = observers.find(observer => String(observer.callback).includes('const relevant'));
+  mutation.callback([{ type: 'childList', target: document.body }]);
+  const layout = [...timers].find(([, fn]) => fn.name === 'findComposer');
+  assert.ok(layout, 'conversation replacement schedules layout through the existing observer');
+  timers.delete(layout[0]); layout[1]();
+  assert.equal(getEventListeners(oldScroller, 'scroll').length, 0, 'old conversation listener is detached');
+  assert.equal(getEventListeners(scroller, 'scroll').length, 1);
+  assert.equal(scrollBottom.hidden, false);
+  scroller.scrollTop = 1600; scroller.dispatchEvent(new Event('scroll'));
+  assert.equal(scrollBottom.hidden, true);
+  scroller.scrollHeight += 300;
+  mutation.callback([{ type: 'characterData', target: turns[0] }]);
+  assert.equal(scrollBottom.hidden, false, 'streamed content updates distance without a scroll event or polling');
+  const savedMarker = markerSelector; markerSelector = null; widgets.syncPower();
+  assert.equal(scrollBottom.hidden, true, 'no conversation hides the button');
+  assert.equal(getEventListeners(scroller, 'scroll').length, 0);
+  markerSelector = savedMarker; widgets.syncPower();
+  const savedTurns = turns; turns = [];
+  assert.equal(key('ArrowUp').defaultPrevented, false, 'no turns leaves browser behavior alone');
+  turns = savedTurns;
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(host.shadow.querySelector('#quota-pace').textContent, '充裕');
   assert.equal(host.shadow.querySelector('#quota-pace').dataset.state, 'healthy');
   usagePayload = { ...usagePayload, quota: { fiveHour: { remaining: .35 }, weekly: { remaining: .7 } } };
@@ -473,14 +563,22 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
   assert.match(host.shadow.innerHTML, /context-track/);
   assert.doesNotMatch(host.shadow.innerHTML, /class="vial"|id="liquid"/);
   playing = false; widgets.syncPower();
+  assert.equal(scrollBottom.hidden, true, 'pause hides conversation navigation');
+  assert.equal(getEventListeners(scroller, 'scroll').length, 0);
+  assert.equal(key('ArrowUp').defaultPrevented, false);
   assert.equal(timers.size, 0, 'paused wallpaper has no scheduled frames or polls');
   assert.equal(observers.filter(o => o.connected).length, 1, 'only wallpaper replacement observer remains active');
   playing = true; widgets.syncPower();
+  assert.equal(scrollBottom.hidden, false, 'resume restores navigation');
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(timers.size > 0);
   document.visibilityState = 'hidden'; document.dispatchEvent(new Event('visibilitychange'));
   assert.equal(timers.size, 0, 'hidden document has no scheduled frames or polls');
   widgets.destroy();
+  assert.equal(scrollBottom.removed, true);
+  assert.equal(getEventListeners(scroller, 'scroll').length, 0);
+  assert.equal(getEventListeners(scrollBottom, 'click').length, 0);
+  assert.equal(getEventListeners(document, 'keydown').length, 0);
   assert.equal(composer.classList.contains('ag-wp-composer-aura'), false, 'destroy removes aura class');
   assert.equal(host.removed, true); assert.equal(inlineHost.removed, true); assert.equal(observers.some(o => o.connected), false);
   assert.equal(document.documentElement.style.getPropertyValue('--ag-wp-accent'), '');
