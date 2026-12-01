@@ -41,7 +41,7 @@ function sanitizeSettings(raw) {
   if (typeof raw.showProgress === 'boolean') next.showProgress = raw.showProgress;
   if (typeof raw.convOverlay === 'number' && Number.isFinite(raw.convOverlay)) next.convOverlay = Math.min(0.85, Math.max(0, raw.convOverlay));
   if (typeof raw.composerAura === 'boolean') next.composerAura = raw.composerAura;
-  for (const key of ['showUsage', 'showMascots', 'adaptiveTint', 'opticalComposer']) {
+  for (const key of ['showUsage', 'showMascots', 'adaptiveTint', 'opticalComposer', 'facetedSurfaces']) {
     if (typeof raw[key] === 'boolean') next[key] = raw[key];
   }
   if (typeof raw.codeEnhance === 'boolean') next.codeEnhance = raw.codeEnhance;
@@ -92,7 +92,7 @@ export function parseRange(header, size, maxChunkSize = defaultRangeChunkSize) {
 export async function createWallpaperServer(library, { port = 32190, mode = 'preview', connection = {}, customDir = defaultCustomDir, settingsFile = defaultSettingsFile, onOpenDir = openDirectory, usage = usageService } = {}) {
   const client = (await Promise.all(['./mascots.js', './renderer-usage.js', './widgets.js', './client.js'].map(file => readFile(new URL(file, import.meta.url), 'utf8')))).join('\n;\n');
   const preview = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
-  let settings = { showUsage: true, showMascots: true, adaptiveTint: true, opticalComposer: true, codeEnhance: true, convOverlay: 0.22, composerAura: true, mascotAnchor: 'composer-right', mascotPosition: null, habitatProp: 'auto' };
+  let settings = { showUsage: true, showMascots: true, adaptiveTint: true, opticalComposer: true, facetedSurfaces: true, codeEnhance: true, convOverlay: 0.22, composerAura: true, mascotAnchor: 'composer-right', mascotPosition: null, habitatProp: 'auto' };
   try {
     settings = { ...settings, ...sanitizeSettings(JSON.parse(await readFile(settingsFile, 'utf8'))) };
   } catch { /* 首次运行或配置损坏时回退为空 */ }

@@ -24,6 +24,7 @@
     let showProgress = typeof saved.showProgress === 'boolean' ? saved.showProgress : true;
     const widgetSettings = Object.fromEntries(['showUsage', 'showMascots', 'adaptiveTint'].map(key => [key, typeof saved[key] === 'boolean' ? saved[key] : true]));
     widgetSettings.opticalComposer = typeof saved.opticalComposer === 'boolean' ? saved.opticalComposer : true;
+    widgetSettings.facetedSurfaces = typeof saved.facetedSurfaces === 'boolean' ? saved.facetedSurfaces : true;
     widgetSettings.codeEnhance = typeof saved.codeEnhance === 'boolean' ? saved.codeEnhance : true;
     widgetSettings.composerAura = typeof saved.composerAura === 'boolean' ? saved.composerAura : true;
     widgetSettings.mascotAnchor = ['composer-left', 'composer-right', 'custom'].includes(saved.mascotAnchor) ? saved.mascotAnchor : 'composer-right';
@@ -137,6 +138,42 @@
       @keyframes ag-wp-orbit-spin { to { transform: rotate(360deg); } }
       html.ag-wallpaper-active.ag-wp-optical-composer.ag-wp-optical-paused .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="input-cancel-button"]::before { animation-play-state: paused; }
       @media (prefers-reduced-motion: reduce) { html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="input-cancel-button"]::before { animation: none; } }
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid="user-message"],
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-message-author="user"],
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces .surface-user-message {
+        background: linear-gradient(180deg, rgba(30,33,44,.72), rgba(20,22,30,.78)) !important;
+        backdrop-filter: blur(16px) saturate(145%) !important; -webkit-backdrop-filter: blur(16px) saturate(145%) !important;
+        border: 1px solid rgba(255,255,255,.11) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.09) !important;
+        transition: border-color .24s ease;
+      }
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid="user-message"]:hover,
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-message-author="user"]:hover,
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces .surface-user-message:hover { border-color: rgba(var(--ag-wp-accent-rgb, 96,165,250), .28) !important; }
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid="conversation-view"] pre,
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-cascade-id] pre {
+        background: rgba(11,13,19,.78) !important; border: 1px solid rgba(255,255,255,.09) !important; border-radius: 12px !important;
+        box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 6px 20px rgba(0,0,0,.28) !important;
+      }
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid*="artifact"],
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid*="file-change"],
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid*="tool-call"],
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces .surface-card {
+        background: rgba(18,20,27,.74) !important; backdrop-filter: blur(14px) saturate(140%) !important; -webkit-backdrop-filter: blur(14px) saturate(140%) !important;
+        border: 1px solid rgba(255,255,255,.10) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.07) !important;
+        transition: border-color .24s ease;
+      }
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid*="artifact"]:hover,
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid*="file-change"]:hover,
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid*="tool-call"]:hover,
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces .surface-card:hover { border-color: rgba(var(--ag-wp-accent-rgb, 96,165,250), .32) !important; }
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid="conversation-view"]::-webkit-scrollbar,
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-cascade-id]::-webkit-scrollbar { width: 6px; height: 6px; }
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid="conversation-view"]::-webkit-scrollbar-thumb,
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-cascade-id]::-webkit-scrollbar-thumb { background: rgba(255,255,255,.16); border-radius: 999px; }
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid="conversation-view"]::-webkit-scrollbar-thumb:hover,
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-cascade-id]::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.30); }
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid="conversation-view"],
+      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-cascade-id] { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
     `;
     document.head.append(style);
 
@@ -205,6 +242,7 @@
           if (target === document.documentElement) {
             if (!target.classList.contains('ag-wallpaper-active')) target.classList.add('ag-wallpaper-active');
             target.classList.toggle('ag-wp-optical-composer', active && widgetSettings.opticalComposer);
+            target.classList.toggle('ag-wp-faceted-surfaces', active && enabled && widgetSettings.facetedSurfaces);
           } else if (shells.has(target) && !target.classList.contains('ag-wallpaper-shell')) {
             target.classList.add('ag-wallpaper-shell');
           } else if (target.nodeType === 1 && !target.classList.contains('ag-wallpaper-shell')) {
@@ -397,6 +435,7 @@
           <label class="checkbox-label"><input id="composerAura" type="checkbox">生成边界微光</label>
           <label class="checkbox-label"><input id="codeEnhance" type="checkbox">长代码块折叠与吸顶</label>
           <label class="checkbox-label"><input id="opticalComposer" type="checkbox">光学磨砂输入框</label>
+          <label class="checkbox-label"><input id="facetedSurfaces" type="checkbox">磨砂消息气泡与卡片</label>
         </div>
         <p id="status" role="status"></p>
         <div class="row"><button id="enabled" type="button">暂停壁纸</button><button id="remove" type="button">移除背景</button></div>
@@ -566,6 +605,9 @@
     const setOpticalComposer = () => {
       document.documentElement.classList.toggle('ag-wp-optical-composer', active && widgetSettings.opticalComposer);
     };
+    const setFacetedSurfaces = () => {
+      document.documentElement.classList.toggle('ag-wp-faceted-surfaces', active && enabled && widgetSettings.facetedSurfaces);
+    };
     const assetUrl = (wallpaper) => `${baseUrl}/wallpapers/${encodeURIComponent(wallpaper.id)}/${wallpaper.file.split('/').map(encodeURIComponent).join('/')}`;
     function releaseMedia() {
       seeking = false;
@@ -578,6 +620,7 @@
     const applyActiveState = (nextActive) => {
       active = nextActive;
       setOpticalComposer();
+      setFacetedSurfaces();
       if (active) {
         layer.style.display = '';
         document.documentElement.classList.add('ag-wallpaper-active');
@@ -591,6 +634,7 @@
         for (const node of shells) node.classList.remove('ag-wallpaper-shell');
         document.documentElement.classList.remove('ag-wallpaper-active');
         document.documentElement.classList.remove('ag-wp-optical-composer');
+        document.documentElement.classList.remove('ag-wp-faceted-surfaces');
         document.documentElement.style.setProperty('--ag-wp-conv-overlay', '0');
         removeButton.textContent = '恢复背景';
         enabledButton.disabled = true;
@@ -820,12 +864,13 @@
       if (showProgress) syncProgressUi();
       persist();
     }, { signal });
-    for (const key of ['showUsage', 'showMascots', 'adaptiveTint', 'composerAura', 'codeEnhance', 'opticalComposer']) {
+    for (const key of ['showUsage', 'showMascots', 'adaptiveTint', 'composerAura', 'codeEnhance', 'opticalComposer', 'facetedSurfaces']) {
       const input = shadow.querySelector(`#${key}`);
       input.checked = widgetSettings[key];
       input.addEventListener('change', () => {
         widgetSettings[key] = input.checked;
         if (key === 'opticalComposer') setOpticalComposer();
+        if (key === 'facetedSurfaces') setFacetedSurfaces();
         widgets?.updateSettings(widgetSettings);
         if (key === 'codeEnhance') { if (input.checked) scanCodeBlocks(); else removeCodeEnhancements(); }
         persist();
@@ -900,6 +945,7 @@
     }, { signal });
     enabledButton.addEventListener('click', () => {
       enabled = !enabled;
+      setFacetedSurfaces();
       enabledButton.textContent = enabled ? '暂停壁纸' : '继续播放';
       if (current?.type === 'video' && media?.tagName === 'VIDEO') {
         if (enabled) {
@@ -926,6 +972,7 @@
         controller.abort(); releaseMedia(); layer.remove(); host.remove(); style.remove();
         document.documentElement.classList.remove('ag-wallpaper-active');
         document.documentElement.classList.remove('ag-wp-optical-composer');
+        document.documentElement.classList.remove('ag-wp-faceted-surfaces');
         document.documentElement.style.removeProperty('--ag-wp-conv-overlay');
         if (window.__agWallpaper === api) delete window.__agWallpaper;
       },
@@ -948,7 +995,7 @@
     };
     window.__agWallpaper = api;
     removeButton.addEventListener('click', () => applyActiveState(!active), { signal });
-    setDarkness(); setConvOverlay(); setOpticalComposer(); render();
+    setDarkness(); setConvOverlay(); setOpticalComposer(); setFacetedSurfaces(); render();
     widgets = window.__agWallpaperWidgets?.({ baseUrl, layer, dock: toggle, getMedia: () => media,
       isPlaying: () => active && enabled && (media?.tagName !== 'VIDEO' || !media.paused), settings: widgetSettings, usageDemo,
       onSettingsChange(next) {
