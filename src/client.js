@@ -138,17 +138,6 @@
       @keyframes ag-wp-orbit-spin { to { transform: rotate(360deg); } }
       html.ag-wallpaper-active.ag-wp-optical-composer.ag-wp-optical-paused .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="input-cancel-button"]::before { animation-play-state: paused; }
       @media (prefers-reduced-motion: reduce) { html.ag-wallpaper-active.ag-wp-optical-composer .agy-composer-footer > div:not([data-ag-wallpaper-telemetry="1"]) [data-testid="input-cancel-button"]::before { animation: none; } }
-      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid="user-message"],
-      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-message-author="user"],
-      html.ag-wallpaper-active.ag-wp-faceted-surfaces .surface-user-message {
-        background: linear-gradient(180deg, rgba(30,33,44,.72), rgba(20,22,30,.78)) !important;
-        backdrop-filter: blur(16px) saturate(145%) !important; -webkit-backdrop-filter: blur(16px) saturate(145%) !important;
-        border: 1px solid rgba(255,255,255,.11) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.09) !important;
-        transition: border-color .24s ease;
-      }
-      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid="user-message"]:hover,
-      html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-message-author="user"]:hover,
-      html.ag-wallpaper-active.ag-wp-faceted-surfaces .surface-user-message:hover { border-color: rgba(var(--ag-wp-accent-rgb, 96,165,250), .28) !important; }
       html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-testid="conversation-view"] pre,
       html.ag-wallpaper-active.ag-wp-faceted-surfaces [data-cascade-id] pre {
         background: rgba(11,13,19,.78) !important; border: 1px solid rgba(255,255,255,.09) !important; border-radius: 12px !important;
