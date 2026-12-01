@@ -236,6 +236,16 @@
       popover.hidden = !open; pill.setAttribute('aria-expanded', String(open));
       if (open) { updateCountdowns(); position(); }
     }
+    let lastInlineStyle = inlineHost.style.cssText;
+    function setInlineStyle(value) {
+      if (lastInlineStyle !== value) {
+        inlineHost.style.cssText = value;
+        lastInlineStyle = value;
+      }
+    }
+    function writeDataset(element, key, value) {
+      if (element.dataset[key] !== value) element.dataset[key] = value;
+    }
     function position() {
       const rect = composer?.getBoundingClientRect();
       const hasComposer = rect && rect.width > 100 && rect.height > 20 && rect.bottom > 0 && rect.top < innerHeight;
@@ -248,21 +258,26 @@
       let inline = false;
       if (hasComposer && targetFooter) {
         if (targetFooter.classList?.contains('agy-composer-footer') && targetFooter.children.length >= 2) {
-          targetFooter.insertBefore(inlineHost, targetFooter.lastElementChild); inline = true;
+          const refNode = targetFooter.lastElementChild;
+          if (inlineHost.parentElement !== targetFooter || inlineHost.nextElementSibling !== refNode) targetFooter.insertBefore(inlineHost, refNode);
+          inline = true;
         } else {
           const send = targetFooter.querySelector?.('.send');
-          if (send) { targetFooter.insertBefore(inlineHost, send); inline = true; }
+          if (send) {
+            if (inlineHost.parentElement !== targetFooter || inlineHost.nextElementSibling !== send) targetFooter.insertBefore(inlineHost, send);
+            inline = true;
+          }
         }
       }
       if (!inline) {
         if (inlineHost.parentElement !== document.body) document.body.append(inlineHost);
-        inlineHost.style.cssText = `position:fixed;right:${Math.max(8, innerWidth - dockRect.left + 10)}px;bottom:${Math.max(8, innerHeight - dockRect.bottom + 3)}px;display:inline-flex;align-items:center;flex:0 0 auto;margin:0;`;
+        setInlineStyle(`position:fixed;right:${Math.max(8, innerWidth - dockRect.left + 10)}px;bottom:${Math.max(8, innerHeight - dockRect.bottom + 3)}px;display:inline-flex;align-items:center;flex:0 0 auto;margin:0;`);
       } else {
-        inlineHost.style.cssText = 'display:inline-flex;align-items:center;flex:0 0 auto;margin-left:auto;margin-right:6px;';
+        setInlineStyle('display:inline-flex;align-items:center;flex:0 0 auto;margin-left:auto;margin-right:6px;');
       }
       const availableWidth = targetFooter?.getBoundingClientRect?.().width || inlineHost.getBoundingClientRect().width || innerWidth;
-      pill.dataset.compact = String(availableWidth < 640);
-      pill.dataset.minimal = String(availableWidth < 460);
+      writeDataset(pill, 'compact', String(availableWidth < 640));
+      writeDataset(pill, 'minimal', String(availableWidth < 460));
       const pillRect = inlineHost.getBoundingClientRect();
       pets.hidden = !config.showMascots || !hasComposer;
       if (hasComposer) rig.layout({ left: rect.left, top: rect.top, width: rect.width });
@@ -284,13 +299,27 @@
       position();
     }
     const scheduleLayout = () => { if (!layoutTimer && awake()) layoutTimer = setTimeout(findComposer, 180); };
+    function inlinePlacementIsValid() {
+      const footer = composer?.matches?.('.agy-composer-footer') ? composer : composer?.querySelector?.('.agy-composer-footer')
+        || composer?.querySelector?.('.agy-composer-footer, [data-ag-composer] .toolbar');
+      const previewToolbar = composer?.matches?.('[data-ag-composer]') ? composer.querySelector('.toolbar') : null;
+      const targetFooter = footer || previewToolbar;
+      if (!targetFooter) return inlineHost.parentElement === document.body;
+      if (targetFooter.classList?.contains('agy-composer-footer') && targetFooter.children.length >= 2) {
+        return inlineHost.parentElement === targetFooter && inlineHost.nextElementSibling === targetFooter.lastElementChild;
+      }
+      const send = targetFooter.querySelector?.('.send');
+      return send ? inlineHost.parentElement === targetFooter && inlineHost.nextElementSibling === send : inlineHost.parentElement === document.body;
+    }
     const mutation = new MutationObserver(records => {
       syncComposerAura();
       if (!awake()) return;
-      scheduleLayout();
+      const relevant = records.filter(record => !host.contains(record.target) && !inlineHost.contains(record.target));
+      if (!composer?.isConnected || !inlineHost.isConnected || !inlinePlacementIsValid()
+        || relevant.some(record => record.type === 'childList' || record.type === 'attributes' && record.attributeName === 'class')) scheduleLayout();
       // Observe only marked assistant streaming nodes. Composer edits never count as output.
       const streaming = new Set();
-      for (const record of records) {
+      for (const record of relevant) {
         const node = record.target.nodeType === 3 ? record.target.parentElement : record.target;
         const target = node.closest?.('[data-is-streaming="true"], [data-streaming="true"], [data-ag-streaming], .is-streaming');
         if (target && !composer?.contains(target)) streaming.add(target);
@@ -342,7 +371,7 @@
     }
     const mediaObserver = new MutationObserver(wallpaperChanged);
     mediaObserver.observe(layer, { childList: true });
-    pill.addEventListener('click', () => openPopover(popover.hidden), { signal });
+    pill.addEventListener('click', event => { event.stopPropagation(); openPopover(popover.hidden); }, { signal });
     let compactFeedbackTimer;
     $('compact-btn').addEventListener('click', () => {
       const targetComposer = composer || document.querySelector(auraSelector);
@@ -370,7 +399,12 @@
       compactFeedbackTimer = setTimeout(() => { button.textContent = '/compact'; delete button.dataset.filled; }, 1400);
     }, { signal });
     $('refresh').addEventListener('click', () => void poll(true), { signal });
-    document.addEventListener('pointerdown', event => { if (!event.composedPath().includes(host) && !event.composedPath().includes(inlineHost)) openPopover(false); activity(); }, { signal });
+    const closeOutside = event => {
+      const path = event.composedPath?.() || [event.target];
+      if (![inlineHost, pill, host, popover].some(node => path.includes(node))) openPopover(false);
+    };
+    document.addEventListener('pointerdown', event => { closeOutside(event); activity(); }, { signal });
+    document.addEventListener('click', closeOutside, { signal });
     document.addEventListener('keydown', event => { activity(); if (event.key === 'Escape') { openPopover(false); } }, { signal });
     document.addEventListener('visibilitychange', syncPower, { signal });
     addEventListener('resize', scheduleLayout, { signal });

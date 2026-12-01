@@ -256,9 +256,11 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
         contains: name => String(this.className || '').split(/\s+/).includes(name) }; this.attributes = new Map();
       elements.push(this);
     }
-    append(...children) { for (const child of children) { this.children.push(child); child.parentElement = this; } }
-    insertBefore(child, before) { const index = this.children.indexOf(before); this.children.splice(index < 0 ? this.children.length : index, 0, child); child.parentElement = this; }
+    append(...children) { for (const child of children) { if (child.parentElement) child.remove(); this.children.push(child); child.parentElement = this; } }
+    insertBefore(child, before) { this.insertCount = (this.insertCount || 0) + 1; if (child.parentElement) child.remove(); const index = this.children.indexOf(before); this.children.splice(index < 0 ? this.children.length : index, 0, child); child.parentElement = this; }
     get lastElementChild() { return this.children.at(-1) || null; }
+    get nextElementSibling() { const siblings = this.parentElement?.children || []; return siblings[siblings.indexOf(this) + 1] || null; }
+    get isConnected() { let node = this; while (node?.parentElement) node = node.parentElement; return node?.tagName === 'BODY' || node?.tagName === 'HTML'; }
     remove() { this.removed = true; if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this); }
     setAttribute(key, value) { this.attributes.set(key, value); }
     removeAttribute(key) { this.attributes.delete(key); }
@@ -323,9 +325,12 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(timers.size > 0);
   const host = document.body.children[0];
-  const inlineHost = document.body.children.find(el => el.hasAttribute('data-ag-wallpaper-telemetry'));
+  const inlineHost = footer.children.find(el => el.hasAttribute('data-ag-wallpaper-telemetry'));
   const pill = inlineHost.shadow.querySelector('#pill');
   assert.equal(footer.children.at(-2), inlineHost, 'inline telemetry sits before the native footer last child');
+  assert.equal(footer.insertCount, 1);
+  widgets.syncPower(); widgets.syncPower();
+  assert.equal(footer.insertCount, 1, 'repeated positioning keeps an already-mounted inline host in place');
   generationControl = new Element();
   widgets.syncPower();
   assert.equal(composer.classList.contains('ag-wp-composer-aura'), true, `active generation applies composer aura (${composer.className}; control=${Boolean(generationControl)})`);
@@ -410,6 +415,22 @@ test('widget lifecycle stops timers on pause/hidden and removes observers, liste
   widgets.celebrate(); advance(1);
   assert.ok(yOf(clawd) < 0 && yOf(cat) < 0, 'celebration makes both mascots hop together');
   advance(60);
+  pill.dispatchEvent(new Event('click'));
+  assert.equal(host.shadow.querySelector('#popover').hidden, false);
+  pill.dispatchEvent(new Event('click'));
+  assert.equal(host.shadow.querySelector('#popover').hidden, true, 'second pill click closes the popover');
+  pill.dispatchEvent(new Event('click'));
+  assert.equal(host.shadow.querySelector('#popover').hidden, false);
+  document.dispatchEvent(new Event('pointerdown'));
+  assert.equal(host.shadow.querySelector('#popover').hidden, true, 'outside pointerdown closes the popover');
+  pill.dispatchEvent(new Event('click'));
+  assert.equal(host.shadow.querySelector('#popover').hidden, false);
+  document.dispatchEvent(new Event('click'));
+  assert.equal(host.shadow.querySelector('#popover').hidden, true, 'outside click closes the popover');
+  pill.dispatchEvent(new Event('click'));
+  assert.equal(host.shadow.querySelector('#popover').hidden, false);
+  document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+  assert.equal(host.shadow.querySelector('#popover').hidden, true, 'Escape closes the popover');
   pill.dispatchEvent(new Event('click'));
   assert.equal(host.shadow.querySelector('#popover').hidden, false);
   const compact = host.shadow.querySelector('#compact-btn');
